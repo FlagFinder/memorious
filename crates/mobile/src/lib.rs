@@ -433,6 +433,12 @@ impl MobileJournal {
         Ok(())
     }
 
+    /// How many events this device holds (the sum of its heads). Cheap: the app polls it to notice events that arrived on their own
+    /// (a peer syncing with us, a ping that pulled something) and refreshes the feed when it changes.
+    pub fn event_count(&self) -> u64 {
+        self.node.journal().store.heads().map(|h| h.values().sum()).unwrap_or(0)
+    }
+
     /// Traffic-light replication state: {"color","pending","stalest_ms","peers"}.
     pub fn sync_health(&self) -> Result<String> {
         let now = std::time::SystemTime::now()
