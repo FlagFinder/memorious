@@ -331,6 +331,18 @@ export const httpApi: JournalApi = {
     setToken(null) // the old passcode means nothing to the blank journal that replaced it
   },
 
+  async missingMedia() {
+    return (await json<{ missing: import('./types').MissingMediaItem[] }>('/api/media/missing')).missing
+  },
+
+  async markMediaLost(hash: string, reason?: string) {
+    await json('/api/media/lost', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hash, reason }),
+    })
+  },
+
   logout() {
     setToken(null)
     window.dispatchEvent(new Event('journal:unauthorized'))
