@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, RetentionView, ArchiveExport, ArchiveOptions, AgentKey, DownloadFile, ExportReport, NetConfig, PeerBuild, PeerHistory, Knock, PeerInfo, PeerPing, Status } from '../api'
+import { api, RetentionView, ArchiveExport, ArchiveOptions, AgentKey, DownloadFile, ExportReport, NetConfig, PeerBuild, PeerHistory, Knock, PeerInfo, PeerPing, Status, MissingMediaItem } from '../api'
 import { agoLabel, edgeKind } from '../components/PeerMap'
 import { PeerCards } from '../components/PeerCards'
 import { Appearance, onAppearanceChange, readAppearance, setAppearance } from '../appearance'
@@ -794,6 +794,48 @@ function ResetRow() {
   )
 }
 
+/** Media this device lacks and no device it knows can supply (for example a voice note the phone let go by its retention policy
+ *  before this device joined). Declaring it lost is a synced fact: the entry and its transcript stay, nothing waits for the file. */
+function MissingMedia({ status, onChanged }: { status: Status; onChanged: () => void }) {
+  const m = status.media
+  const waiting = m ? m.referenced - m.held - (m.evictable ?? 0) - (m.lost ?? 0) : 0
+  const [items, setItems] = useState<MissingMediaItem[]>([])
+  const [busy, setBusy] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  useEffect(() => {
+    if (waiting <= 0 || !api.missingMedia) { setItems([]); return }
+    void api.missingMedia().then(setItems).catch(() => {})
+  }, [waiting])
+  if (waiting <= 0 || items.length === 0) return null
+  async function lost(hash: string) {
+    setBusy(hash); setErr(null)
+    try {
+      await api.markMediaLost!(hash, 'no device that holds it is known')
+      setItems((xs) => xs.filter((x) => x.hash !== hash))
+      onChanged()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <span className="behind">
+      {items.map((it) => (
+        <span key={it.hash} style={{ display: 'block' }}>
+          {it.kind ?? 'media'} from {it.recorded_at ? new Date(it.recorded_at).toLocaleDateString() : 'unknown date'} can't be found{' '}
+          {api.markMediaLost && (
+            <button className="ghost" disabled={busy === it.hash} onClick={() => void lost(it.hash)}>
+              {busy === it.hash ? '…' : 'declare lost'}
+            </button>
+          )}
+        </span>
+      ))}
+      {err && <span className="error">{err}</span>}
+    </span>
+  )
+}
+
 function BackgroundRow() {
   const [state, setState] = useState<'direct' | 'background' | 'stopped' | null>(null)
   const [busy, setBusy] = useState(false)
@@ -1013,6 +1055,7 @@ export function StatusView() {
                   {status.media && !!status.media.lost && ` · ${status.media.lost} lost for good`}
                 </span>
               )}
+              {row.isSelf && <MissingMedia status={status} onChanged={refresh} />}
               {!row.isSelf && row.peer && (
                 <>
                   <span>{discoveryLabel(row.peer)}</span>

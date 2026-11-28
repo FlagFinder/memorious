@@ -428,6 +428,9 @@ export interface JournalApi {
    * this also ends the server process — it takes longer to come back than
    * on desktop, where the app just returns to first-run setup in place. */
   resetDevice?(): Promise<void>
+  /** Media this device still waits for, and (web) a way to declare one lost for good so nothing waits for it. */
+  missingMedia?(): Promise<MissingMediaItem[]>
+  markMediaLost?(hash: string, reason?: string): Promise<void>
   /** Desktop-only process handoff; browsers never own a local journal. */
   background?: {
     status(): Promise<BackgroundStatus>
@@ -462,4 +465,13 @@ export interface JoinAsk {
   attempts?: number
   /** With needs_passcode: one was tried and was wrong (false: none tried yet). */
   wrong_passcode?: boolean
+}
+
+/** A referenced media file this device does not hold and cannot get (nobody it knows holds it). */
+export interface MissingMediaItem {
+  hash: string
+  /** The capture that references it. */
+  capture: string | null
+  kind: string | null
+  recorded_at: number | null
 }
