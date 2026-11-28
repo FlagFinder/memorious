@@ -119,7 +119,11 @@ impl MediaHeld {
 /// A peer's holdings as of our last completed handshake with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeerHoldings {
+    /// What the peer holds as we infer it after an exchange: our own heads when both sides finished (events went both ways).
     pub heads: Option<crate::store::Heads>,
+    /// What the peer itself reported at its last handshake (before that exchange): its own word, one sync behind. The difference
+    /// from `heads` is what was sent and is not yet confirmed by the peer.
+    pub confirmed: Option<crate::store::Heads>,
     pub media: Option<MediaHeld>,
 }
 
@@ -589,6 +593,11 @@ impl Journal {
         Ok(())
     }
 
+    /// What the peer told us it holds (its heads in its handshake message). Unlike `record_peer_holdings` this is not inferred.
+    pub fn record_peer_confirmed(&self, peer: &str, heads: &crate::store::Heads) -> Result<()> {
+        self.store.meta_set(&format!("peer_confirmed:{peer}"), &serde_json::to_vec(heads)?)
+    }
+
     pub fn peer_holdings(&self, peer: &str) -> Result<PeerHoldings> {
         let heads = match self.store.meta_get(&format!("peer_heads:{peer}"))? {
             Some(bytes) => serde_json::from_slice(&bytes).ok(),
@@ -598,7 +607,11 @@ impl Journal {
             Some(bytes) => serde_json::from_slice(&bytes).ok(),
             None => None,
         };
-        Ok(PeerHoldings { heads, media })
+        let confirmed = match self.store.meta_get(&format!("peer_confirmed:{peer}"))? {
+            Some(bytes) => serde_json::from_slice(&bytes).ok(),
+            None => None,
+        };
+        Ok(PeerHoldings { heads, confirmed, media })
     }
 
     /// Events a peer lacks, judged by its last-seen heads against ours: the

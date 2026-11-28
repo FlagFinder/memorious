@@ -143,14 +143,22 @@ impl std::fmt::Display for AlreadyAsking {
 }
 impl std::error::Error for AlreadyAsking {}
 
+/// What is being asked right now, by key (the data dir of a join, or the node of a sync-with-ticket): the same thing twice is
+/// refused, different things are independent (a process normally has one).
+static ASKING: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
 /// Held while a request is being pinged, so a second tap / retry / background sync cannot start another loop.
-struct AskGuard;
+struct AskGuard {
+    key: String,
+    code: String,
+}
 impl AskGuard {
-    fn begin(code: String) -> Result<Self> {
-        let mut p = JOIN_PROGRESS.lock().unwrap();
-        if p.is_some() {
+    fn begin(key: String, code: String) -> Result<Self> {
+        if !ASKING.lock().unwrap().insert(key.clone()) {
             return Err(AlreadyAsking.into());
         }
+        let mut p = JOIN_PROGRESS.lock().unwrap();
+        let code_for_guard = code.clone();
         ASK_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
         let now = unix_now_ms();
         *p = Some(JoinProgress {
@@ -161,7 +169,7 @@ impl AskGuard {
             attempts: 0,
             wrong_passcode: false,
         });
-        Ok(Self)
+        Ok(Self { key, code: code_for_guard })
     }
     /// Waiting for the master password; the 15 minutes start over (a person is typing).
     fn needs_passcode(&self, wrong: bool) {
@@ -180,7 +188,11 @@ impl AskGuard {
 }
 impl Drop for AskGuard {
     fn drop(&mut self) {
-        *JOIN_PROGRESS.lock().unwrap() = None;
+        ASKING.lock().unwrap().remove(&self.key);
+        let mut p = JOIN_PROGRESS.lock().unwrap();
+        if p.as_ref().is_some_and(|x| x.code == self.code) {
+            *p = None;
+        }
     }
 }
 /// Where a joining device's network identity (its iroh endpoint key) is kept between attempts: next to the data dir, because the
@@ -435,6 +447,13 @@ pub struct PeerInfo {
     pub last_attempt_ms: Option<i64>,
     /// Why the last attempt failed; `None` when it worked (or nothing has been tried since launch).
     pub last_error: Option<String>,
+    /// "joined" (we have synced with it) or "pending" (accepted, no sync yet).
+    pub state: String,
+    /// The name it gave when it knocked (or its code), kept at accept so a pending peer can be listed.
+    pub label: Option<String>,
+    /// Events the peer itself reported holding at its last handshake (its own word), as opposed to `events_held`, which also counts
+    /// what we sent in that exchange. The gap is "sent, awaiting confirmation".
+    pub events_confirmed: Option<u64>,
 }
 
 /// Private, loopback, or link-local — "same network" for the status UI.
@@ -831,7 +850,7 @@ impl Node {
         ticket: &str,
         password: &str,
     ) -> Result<(Self, SyncReport)> {
-        let (node, report, _) = Self::pair_from_ticket_prompting(root, ticket, password, true).await?;
+        let (node, report, _) = Self::pair_from_ticket_inner(root, ticket, password, true, false).await?;
         Ok((node, report))
     }
 
@@ -846,10 +865,24 @@ impl Node {
         password: &str,
         password_is_a_guess: bool,
     ) -> Result<(Self, SyncReport, String)> {
+        Self::pair_from_ticket_inner(root, ticket, password, password_is_a_guess, true).await
+    }
+
+    /// `prompt` false: a master password that does not decrypt the journal fails the join (CLI, scripts, tests).
+    async fn pair_from_ticket_inner(
+        root: &Path,
+        ticket: &str,
+        password: &str,
+        password_is_a_guess: bool,
+        prompt: bool,
+    ) -> Result<(Self, SyncReport, String)> {
         let ticket = JournalTicket::decode(ticket)?;
         let peer_addr = ticket.addr()?;
         let key = load_join_identity(root)?;
-        let guard = AskGuard::begin(crate::trust::knock_code(&SecretKey::from_bytes(&key).public().to_string()))?;
+        let guard = AskGuard::begin(
+            format!("join:{}", root.display()),
+            crate::trust::knock_code(&SecretKey::from_bytes(&key).public().to_string()),
+        )?;
         let mut password = password.to_string();
         let mut wrong = password_is_a_guess;
         loop {
@@ -873,7 +906,7 @@ impl Node {
                     forget_join_identity(root); // the journal owns the key now
                     return Ok((node, report, password));
                 }
-                Err(e) if e.downcast_ref::<WrongPasscode>().is_some() => {
+                Err(e) if prompt && e.downcast_ref::<WrongPasscode>().is_some() => {
                     node.shutdown().await;
                     Journal::discard_created(root);
                     password = Self::wait_for_passcode(&guard, wrong).await?;
@@ -893,7 +926,8 @@ impl Node {
     /// second call fails with [`AlreadyAsking`] rather than knocking again; and every attempt comes from this node's one endpoint,
     /// which the other side keys its knock by, so it only ever holds one. Returns the first sync report that goes through.
     pub async fn ask_to_join(&self, addr: &EndpointAddr) -> Result<SyncReport> {
-        let guard = AskGuard::begin(crate::trust::knock_code(&self.endpoint.id().to_string()))?;
+        let id = self.endpoint.id().to_string();
+        let guard = AskGuard::begin(format!("node:{id}"), crate::trust::knock_code(&id))?;
         self.ask_loop(addr, &guard).await
     }
 
@@ -994,7 +1028,7 @@ impl Node {
         ticket: &str,
         password: &str,
     ) -> Result<(Self, SyncReport)> {
-        let (node, report, _) = Self::join_from_ticket_prompting(root, ticket, password, true).await?;
+        let (node, report, _) = Self::join_from_ticket_inner(root, ticket, password, true, false).await?;
         Ok((node, report))
     }
 
@@ -1005,7 +1039,17 @@ impl Node {
         password: &str,
         password_is_a_guess: bool,
     ) -> Result<(Self, SyncReport, String)> {
-        let (node, mut report, used) = Self::pair_from_ticket_prompting(root, ticket, password, password_is_a_guess).await?;
+        Self::join_from_ticket_inner(root, ticket, password, password_is_a_guess, true).await
+    }
+
+    async fn join_from_ticket_inner(
+        root: &Path,
+        ticket: &str,
+        password: &str,
+        password_is_a_guess: bool,
+        prompt: bool,
+    ) -> Result<(Self, SyncReport, String)> {
+        let (node, mut report, used) = Self::pair_from_ticket_inner(root, ticket, password, password_is_a_guess, prompt).await?;
         let peer_addr = JournalTicket::decode(ticket)?.addr()?;
         report.blobs_fetched = fetch_missing_blobs(
             &node.endpoint,
@@ -1486,6 +1530,8 @@ impl Node {
         if let Some(alive) = &peer_alive {
             let _ = self.journal.record_peer_alive(&addr.id.to_string(), alive, unix_now_ms());
         }
+        // What it told us it held before this exchange: its own word (the inference below is what we sent on top of it).
+        let _ = self.journal.record_peer_confirmed(&addr.id.to_string(), &peer_heads);
         // Converged: the peer now holds exactly our heads.
         self.journal.record_peer_holdings(
             &addr.id.to_string(),
@@ -1517,14 +1563,23 @@ impl Node {
     pub async fn peers(&self) -> Result<Vec<PeerInfo>> {
         let store = &self.journal.store;
         let mut out = Vec::new();
-        for (key, value) in store.meta_scan("peer_last_ok:")? {
-            let endpoint_id = key.trim_start_matches("peer_last_ok:").to_string();
+        // every peer we have synced with, plus those accepted but not yet synced with (listed at once, as pending)
+        let mut ids: Vec<(String, i64)> = store
+            .meta_scan("peer_last_ok:")?
+            .into_iter()
+            .map(|(key, value)| {
+                let ms = value.as_slice().try_into().map(i64::from_le_bytes).unwrap_or(0);
+                (key.trim_start_matches("peer_last_ok:").to_string(), ms)
+            })
+            .collect();
+        for (key, _) in store.meta_scan("peer_allowed:")? {
+            let id = key.trim_start_matches("peer_allowed:").to_string();
+            if !ids.iter().any(|(i, _)| *i == id) {
+                ids.push((id, 0));
+            }
+        }
+        for (endpoint_id, last_ok_ms) in ids {
             let endpoint_id_for_required = endpoint_id.clone();
-            let last_ok_ms = value
-                .as_slice()
-                .try_into()
-                .map(i64::from_le_bytes)
-                .unwrap_or(0);
             let meta_str = |prefix: &str| -> Option<String> {
                 store
                     .meta_get(&format!("{prefix}{endpoint_id}"))
@@ -1581,6 +1636,8 @@ impl Node {
                 None => None,
             };
             let attempt = self.sync_state.attempts.lock().unwrap().get(&endpoint_id).cloned().unwrap_or_default();
+            let events_confirmed = holdings.confirmed.as_ref().map(|h| h.values().sum());
+            let label = meta_str("peer_label:");
             out.push(PeerInfo {
                 endpoint_id,
                 device_id,
@@ -1597,6 +1654,9 @@ impl Node {
                 syncing: attempt.in_flight > 0,
                 last_attempt_ms: attempt.last_attempt_ms,
                 last_error: attempt.last_error,
+                state: if last_ok_ms > 0 { "joined" } else { "pending" }.into(),
+                label,
+                events_confirmed,
             });
         }
         out.sort_by_key(|p| std::cmp::Reverse(p.last_ok_ms));
@@ -2182,6 +2242,7 @@ impl ProtocolHandler for SyncProto {
         if let Some(alive) = &initiator_alive {
             let _ = self.journal.record_peer_alive(&connection.remote_id().to_string(), alive, unix_now_ms());
         }
+        let _ = self.journal.record_peer_confirmed(&connection.remote_id().to_string(), &heads);
         if let Ok(heads) = self.journal.store.heads() {
             let _ = self.journal.record_peer_holdings(
                 &connection.remote_id().to_string(),

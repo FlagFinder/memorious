@@ -151,8 +151,10 @@ pub fn cancel_join() {
 /// runs that in the background so joining isn't blocked by the media fetch.
 #[uniffi::export]
 pub fn join_ticket(dir: String, ticket: String, password: String) -> Result<Arc<MobileJournal>> {
-    let (node, _report) =
-        rt().block_on(Node::pair_from_ticket(&PathBuf::from(dir), &ticket, &password))?;
+    // a master password that does not decrypt the journal waits for the right one (`join_progress` says "needs_passcode",
+    // `provide_join_passcode` answers) instead of failing after the other device has already accepted
+    let (node, _report, _used) =
+        rt().block_on(Node::pair_from_ticket_prompting(&PathBuf::from(dir), &ticket, &password, true))?;
     node.journal().ensure_device_name(DEFAULT_DEVICE_NAME)?;
     node.journal().ensure_peer_join()?;
     node.journal().ensure_version_seen()?;

@@ -33,7 +33,7 @@ pub const MAX_KNOCKS: usize = 20;
 /// Every per-peer meta key this device keeps, by prefix; `remove_peer` clears them all.
 const PEER_KEYS: &[&str] = &[
     "peer_allowed:", "peer_last_ok:", "peer_device:", "peer_discovery:", "peer_heads:", "peer_media:", "peer_addr:", "peer_alive:",
-    "peer_optional:", "link_ok:", "link_bad:", "knock:",
+    "peer_optional:", "peer_confirmed:", "peer_label:", "link_ok:", "link_bad:", "knock:",
 ];
 
 /// Someone at the door: an endpoint that presented the journal secret but is not (yet) allowed in.
@@ -71,8 +71,17 @@ impl Journal {
         if on { self.store.meta_set(REQUIRE_APPROVAL, b"1") } else { self.store.meta_delete(REQUIRE_APPROVAL) }
     }
 
-    /// Let `endpoint_id` in (the owner tapped accept, or this device chose to dial it). Answers its knock.
+    /// Let `endpoint_id` in (the owner tapped accept, or this device chose to dial it). Answers its knock, keeping the name the
+    /// knocker gave (or its code) so the peer can be listed, as pending, before it has synced.
     pub fn allow_peer(&self, endpoint_id: &str) -> Result<()> {
+        let label = self
+            .store
+            .meta_get(&format!("{KNOCK}{endpoint_id}"))?
+            .and_then(|b| serde_json::from_slice::<Knock>(&b).ok())
+            .map(|k| k.device.unwrap_or(k.code));
+        if let Some(label) = label {
+            self.store.meta_set(&format!("peer_label:{endpoint_id}"), label.as_bytes())?;
+        }
         self.store.meta_set(&format!("{ALLOWED}{endpoint_id}"), b"1")?;
         self.store.meta_delete(&format!("{KNOCK}{endpoint_id}"))
     }
