@@ -4,9 +4,8 @@
 //! syncs to everyone, every peer ends up with the whole network's list of endpoints, and — after it syncs with any one peer — dials
 //! the rest (`Node::peers` lists them, so the ping and sync loops pick them up).
 //!
-//! The door (`trust.rs`) stays shut to strangers. A device whose `peer_endpoint` is in the log got there because some member accepted
-//! it, so a member lets it in without a second approval ("introduced"). Two things override that: the owner removed the peer here
-//! (`peer_removed:`, until they accept it again by hand), and a device the network has retired.
+//! This is only about *where* a device can be reached. Whether it is let in is the network's decision (`membership.rs`: `peer_accept`
+//! and `peer_remove` events); a device the network has retired is not listed.
 
 use std::collections::HashMap;
 
@@ -47,13 +46,5 @@ impl Journal {
             }
         }
         Ok(out)
-    }
-
-    /// Was this endpoint published by a device of the network (and not removed here)? Then it may come in without a new approval.
-    pub fn is_introduced(&self, endpoint_id: &str) -> Result<bool> {
-        if self.store.meta_get(&format!("peer_removed:{endpoint_id}"))?.is_some() {
-            return Ok(false);
-        }
-        Ok(self.network_endpoints()?.values().any(|id| id == endpoint_id))
     }
 }

@@ -63,12 +63,13 @@ impl Journal {
         if cfg!(feature = "open-door") && self.store.meta_get(REQUIRE_APPROVAL)?.is_none() {
             return Ok(true);
         }
-        if self.store.meta_get(&format!("{ALLOWED}{endpoint_id}"))?.is_some() {
-            return Ok(true);
+        // The network's latest decision (membership.rs) wins: accepted at any door lets it in at this one, removed at any door turns it
+        // away. With no decision in the log, this device's own list.
+        match self.log_decision(endpoint_id)? {
+            Some(crate::membership::Decision::Accepted { .. }) => Ok(true),
+            Some(crate::membership::Decision::Removed { .. }) => Ok(false),
+            None => Ok(self.store.meta_get(&format!("{ALLOWED}{endpoint_id}"))?.is_some()),
         }
-        // a device the network knows (its endpoint is in the log, so a member accepted it) comes in without a second approval,
-        // unless the owner removed it here (mesh.rs)
-        self.is_introduced(endpoint_id)
     }
 
     /// Test builds only leave the door open; this makes one journal behave like a shipped build.
@@ -79,7 +80,6 @@ impl Journal {
     /// Let `endpoint_id` in (the owner tapped accept, or this device chose to dial it). Answers its knock, keeping the name the
     /// knocker gave (or its code) so the peer can be listed, as pending, before it has synced.
     pub fn allow_peer(&self, endpoint_id: &str) -> Result<()> {
-        self.store.meta_delete(&format!("peer_removed:{endpoint_id}"))?;
         let label = self
             .store
             .meta_get(&format!("{KNOCK}{endpoint_id}"))?
@@ -89,7 +89,10 @@ impl Journal {
             self.store.meta_set(&format!("peer_label:{endpoint_id}"), label.as_bytes())?;
         }
         self.store.meta_set(&format!("{ALLOWED}{endpoint_id}"), b"1")?;
-        self.store.meta_delete(&format!("{KNOCK}{endpoint_id}"))
+        self.store.meta_delete(&format!("{KNOCK}{endpoint_id}"))?;
+        // and tell the rest of the network (a later accept beats an earlier removal)
+        self.publish_accept(endpoint_id)?;
+        Ok(())
     }
 
     /// Record (or refresh) a knock.
@@ -138,8 +141,8 @@ impl Journal {
         for prefix in PEER_KEYS {
             self.store.meta_delete(&format!("{prefix}{endpoint_id}"))?;
         }
-        // and the network's introduction no longer counts: it is a stranger again until accepted by hand
-        self.store.meta_set(&format!("peer_removed:{endpoint_id}"), b"1")?;
+        // and every other member: it is a stranger again until accepted by hand
+        self.publish_remove(endpoint_id)?;
         Ok(())
     }
 
