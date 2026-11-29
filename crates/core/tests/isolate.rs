@@ -11,7 +11,7 @@ fn dump(j: &Journal) -> Vec<String> {
     j.store_events_for_test()
         .into_iter()
         .map(|e| serde_json::to_string(&e).unwrap())
-        .filter(|l| !["peer_endpoint", "media_report", "blobs_released", "blobs_reclaimed"].iter().any(|k| l.contains(&format!("\"infra_kind\":\"{k}\""))))
+        .filter(|l| !["peer_endpoint", "media_report", "blobs_released", "blobs_reclaimed", "peer_accept", "peer_remove"].iter().any(|k| l.contains(&format!("\"infra_kind\":\"{k}\""))))
         .collect()
 }
 

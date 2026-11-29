@@ -618,12 +618,9 @@ impl Journal {
     /// sum over devices of `ours - theirs`. `None` when we have never
     /// recorded the peer's heads (synced before this build).
     pub fn peer_events_missing(&self, peer_heads: &crate::store::Heads) -> Result<u64> {
-        let mut missing = 0u64;
-        for (device, ours) in self.store.heads()? {
-            let theirs = peer_heads.get(&device).copied().unwrap_or(0);
-            missing += ours.saturating_sub(theirs);
-        }
-        Ok(missing)
+        // Housekeeping a node writes on its own (where it can be reached, what media it lacks, releases) is not "waiting to be sent" as
+        // far as health goes: it is published after each sync, so it would otherwise make every peer look one event behind.
+        Ok(self.store.events_missing_from(peer_heads)?.iter().filter(|e| !is_housekeeping(e)).count() as u64)
     }
 
     /// Sum of heads: how many events the log holds across all devices.
@@ -675,7 +672,7 @@ impl Journal {
         let pending = match self.store.meta_get("last_sync_heads")? {
             Some(bytes) => {
                 let then: crate::store::Heads = serde_json::from_slice(&bytes).unwrap_or_default();
-                self.store.heads()? != then
+                self.store.events_missing_from(&then)?.iter().any(|e| !is_housekeeping(e))
             }
             None => true,
         };
@@ -1200,4 +1197,15 @@ mod tests {
         assert_eq!(mine.build_date, None, "no build_date in an old-shape announcement");
         assert!(mine.behind, "0.0.1 is older than this build's own VERSION");
     }
+}
+
+
+/// Events a node writes on its own account (see `mesh.rs`, `release.rs`, `accounting.rs`): they travel with the log but never make a
+/// peer "behind" or the traffic light "pending".
+pub fn is_housekeeping(e: &crate::event::Event) -> bool {
+    matches!(
+        &e.payload,
+        Payload::Infra { infra_kind, .. }
+            if ["peer_endpoint", "media_report", "blobs_released", "blobs_reclaimed", "peer_accept", "peer_remove"].contains(&infra_kind.as_str())
+    )
 }

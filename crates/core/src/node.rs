@@ -828,8 +828,10 @@ impl Node {
             });
         }
 
-        // every device tells the log where it can be reached, so every other one can find it (mesh.rs)
+        // every device tells the log where it can be reached, so every other one can find it (mesh.rs); and the peers it let in before the
+        // network recorded such decisions (membership.rs) are recorded now
         let _ = journal.publish_own_endpoint(&endpoint.id().to_string());
+        let _ = journal.publish_missing_accepts();
         Ok(Self {
             sync_state: SyncState::default(),
             journal,
@@ -905,7 +907,7 @@ impl Node {
                     return Err(e);
                 }
             };
-            match Self::ask_and_prove(&node, &peer_addr, &guard).await {
+            match Self::ask_and_prove(&node, &peer_addr, &guard, prompt).await {
                 Ok(report) => {
                     forget_join_identity(root); // the journal owns the key now
                     return Ok((node, report, password));
@@ -932,10 +934,12 @@ impl Node {
     pub async fn ask_to_join(&self, addr: &EndpointAddr) -> Result<SyncReport> {
         let id = self.endpoint.id().to_string();
         let guard = AskGuard::begin(format!("node:{id}"), crate::trust::knock_code(&id))?;
-        self.ask_loop(addr, &guard).await
+        self.ask_loop(addr, &guard, true).await
     }
 
-    async fn ask_loop(&self, addr: &EndpointAddr, guard: &AskGuard) -> Result<SyncReport> {
+    /// `retry_unreachable`: keep trying while the other device is off (an app showing progress) rather than failing at once (CLI, scripts).
+    /// A closed door (waiting to be accepted) is always waited on.
+    async fn ask_loop(&self, addr: &EndpointAddr, guard: &AskGuard, retry_unreachable: bool) -> Result<SyncReport> {
         let started = std::time::Instant::now();
         loop {
             // an attempt can take 10s to give up on an offline peer: watch for "stop asking" meanwhile
@@ -956,7 +960,7 @@ impl Node {
                 Err(e) => {
                     let state = if e.downcast_ref::<Knocking>().is_some() {
                         AskState::Knocking
-                    } else if is_unreachable(&e) {
+                    } else if retry_unreachable && is_unreachable(&e) {
                         AskState::Unreachable
                     } else {
                         return Err(e);
@@ -979,8 +983,8 @@ impl Node {
 
     /// The network half of pairing: ask until accepted and pull the event log, then prove the master password by unwrapping a
     /// key from it. A password that does not match is [`WrongPasscode`], not a failure of the join.
-    async fn ask_and_prove(node: &Self, peer_addr: &EndpointAddr, guard: &AskGuard) -> Result<SyncReport> {
-        let report = node.ask_loop(peer_addr, guard).await?;
+    async fn ask_and_prove(node: &Self, peer_addr: &EndpointAddr, guard: &AskGuard, retry_unreachable: bool) -> Result<SyncReport> {
+        let report = node.ask_loop(peer_addr, guard, retry_unreachable).await?;
         match node.journal.prove_password() {
             Ok(true) => Ok(report),
             Ok(false) => bail!(
@@ -1616,7 +1620,8 @@ impl Node {
         let me = self.endpoint.id().to_string();
         let mut introduced_device: HashMap<String, String> = HashMap::new();
         for (device, endpoint) in self.journal.network_endpoints()? {
-            if endpoint != me && store.meta_get(&format!("peer_removed:{endpoint}"))?.is_none() {
+            let removed = matches!(self.journal.log_decision(&endpoint)?, Some(crate::membership::Decision::Removed { .. }));
+            if endpoint != me && !removed {
                 if !ids.iter().any(|(i, _)| *i == endpoint) {
                     ids.push((endpoint.clone(), 0));
                 }

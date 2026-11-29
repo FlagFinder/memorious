@@ -233,7 +233,7 @@ async fn a_second_join_is_refused_before_it_touches_the_first_ones_journal() {
 fn join_progress_none() -> bool { memorious_core::node::join_progress().is_none() }
 
 #[tokio::test]
-async fn peers_the_network_introduced_come_in_without_a_second_approval_until_removed() {
+async fn an_accept_or_a_removal_made_at_one_door_holds_at_all_of_them() {
     let dir = tempdir().unwrap();
     let ja = strict(&dir.path().join("a"));
     let secret = *ja.secret();
@@ -242,32 +242,44 @@ async fn peers_the_network_introduced_come_in_without_a_second_approval_until_re
     let c = Node::spawn(strict_with(&dir.path().join("c"), secret)).await.unwrap();
     let (b_id, c_id) = (b.endpoint().id().to_string(), c.endpoint().id().to_string());
 
-    // A's owner accepts B and C (one tap each, at A's door)
+    // B and C each knock at A's door (a knock stays at that door: it is not in the log) and A's owner taps accept
     for n in [&b, &c] {
         let err = n.sync_events_with(&a.addr()).await.err().expect("a stranger knocks first");
         assert!(err.downcast_ref::<memorious_core::node::Knocking>().is_some());
     }
+    assert!(a.journal().infra_events("peer_knock").unwrap().is_empty(), "knocks are not logged");
     for k in a.journal().knocks(memorious_core::store::now_ms()).unwrap() {
         a.accept_knock(&k.endpoint_id).unwrap();
     }
-    // everyone syncs through A, so every endpoint reaches every log
     for _ in 0..2 {
         b.sync_events_with(&a.addr()).await.unwrap();
         c.sync_events_with(&a.addr()).await.unwrap();
     }
-    assert!(b.journal().network_endpoints().unwrap().values().any(|e| *e == c_id), "B knows where C is");
-    assert!(c.journal().network_endpoints().unwrap().values().any(|e| *e == b_id));
+    // the decisions travelled: C's log says B was accepted, though C's owner never tapped anything
+    use memorious_core::membership::Decision;
+    assert!(matches!(c.journal().log_decision(&b_id).unwrap(), Some(Decision::Accepted { .. })));
+    assert!(matches!(b.journal().log_decision(&c_id).unwrap(), Some(Decision::Accepted { .. })));
 
-    // B and C never met, and C's owner never tapped accept for B: the network introduced it
-    assert!(b.peers().await.unwrap().iter().any(|p| p.endpoint_id == c_id && p.state == "pending"), "listed, so the loops dial it");
-    b.sync_events_with(&c.addr()).await.expect("introduced: no knock");
+    // so B can sync with C, which it has never met, without a knock; it is listed for the loops to dial
+    assert!(b.peers().await.unwrap().iter().any(|p| p.endpoint_id == c_id && p.state == "pending"));
+    b.sync_events_with(&c.addr()).await.expect("accepted network-wide: no knock");
     assert!(c.journal().knocks(memorious_core::store::now_ms()).unwrap().is_empty());
 
-    // C removes B: B is a stranger there again, whatever the log says, until accepted by hand
+    // C removes B. C turns it away at once, and once A hears of it, A does too — whichever door B tries
     c.remove_peer(&b_id).unwrap();
-    let err = b.sync_events_with(&c.addr()).await.err().expect("removed → knock");
+    let err = b.sync_events_with(&c.addr()).await.err().expect("removed here");
     assert!(err.downcast_ref::<memorious_core::node::Knocking>().is_some());
-    assert!(!c.peers().await.unwrap().iter().any(|p| p.endpoint_id == b_id), "and not dialled by C");
+    a.sync_events_with(&c.addr()).await.expect("A is still accepted at C");
+    assert!(matches!(a.journal().log_decision(&b_id).unwrap(), Some(Decision::Removed { .. })));
+    let err = b.sync_events_with(&a.addr()).await.err().expect("removed at A too");
+    assert!(err.downcast_ref::<memorious_core::node::Knocking>().is_some());
+    assert!(!c.peers().await.unwrap().iter().any(|p| p.endpoint_id == b_id), "and C does not dial it");
+
+    // accepting it again, at any door, brings it back everywhere
+    a.accept_knock(&b_id).unwrap();
+    c.sync_events_with(&a.addr()).await.unwrap();
+    assert!(matches!(c.journal().log_decision(&b_id).unwrap(), Some(Decision::Accepted { .. })));
+    b.sync_events_with(&c.addr()).await.expect("accepted again");
 
     a.shutdown().await;
     b.shutdown().await;
