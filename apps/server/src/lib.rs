@@ -241,6 +241,9 @@ pub fn app(state: RouterState, web_dist: Option<PathBuf>) -> Router {
         .route("/peers/history", get(peers_history))
         .route("/media/missing", get(missing_media))
         .route("/media/lost", post(mark_media_lost))
+        .route("/media/accounting", get(media_accounting))
+        .route("/media/gc", post(gc_voice))
+        .route("/devices/retire", post(retire_device))
         .route("/isolate", post(isolate))
         .route("/migrate-ink", post(migrate_ink))
         .route("/retention", get(get_retention).post(set_retention))
@@ -905,6 +908,78 @@ async fn mark_media_lost(State(state): State<SharedState>, Json(body): Json<Medi
     match state.journal().mark_media_lost(&body.hash, body.reason.as_deref()) {
         Ok(ev) => Json(json!({"ok": true, "new": ev.is_some()})).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+    }
+}
+
+/// `GET /api/media/accounting` — every referenced media file not declared lost: who made it, when, and for each device of the
+/// network whether it has it, lacks it, released it or has not said; plus the verdict (held / nowhere / unknown).
+async fn media_accounting(State(state): State<SharedState>) -> Response {
+    match state.node.media_accounting().await {
+        Ok(items) => Json(json!({"items": items, "self": state.journal().device_id()})).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct GcBody {
+    /// "oldest", "now", or unix ms.
+    from: serde_json::Value,
+    to: serde_json::Value,
+    /// Only count what would go, change nothing.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+fn gc_bound(v: &serde_json::Value) -> Option<memorious_core::release::GcBound> {
+    use memorious_core::release::GcBound;
+    match v {
+        serde_json::Value::String(s) if s == "oldest" => Some(GcBound::Oldest),
+        serde_json::Value::String(s) if s == "now" => Some(GcBound::Now),
+        serde_json::Value::Number(n) => n.as_i64().map(GcBound::At),
+        _ => None,
+    }
+}
+
+/// `POST /api/media/gc {from, to, dry_run?}` — release this device's voice notes (not music, photos or video) recorded between
+/// `from` and `to` ("oldest", "now" or unix ms): publishes `blobs_released`, so peers stop asking this device for them. The
+/// entries and transcripts stay. With `dry_run` it only says how many would go.
+async fn gc_voice(State(state): State<SharedState>, Json(body): Json<GcBody>) -> Response {
+    let (Some(from), Some(to)) = (gc_bound(&body.from), gc_bound(&body.to)) else {
+        return err(StatusCode::BAD_REQUEST, "from/to must be \"oldest\", \"now\" or a time in ms");
+    };
+    if body.dry_run {
+        let now = memorious_core::store::now_ms();
+        return match (state.journal().voice_blob_hashes_between(from.ms(now), to.ms(now)), state.journal().released_by_self()) {
+            (Ok(hashes), Ok(already)) => {
+                let new = hashes.iter().filter(|h| !already.contains(*h)).count();
+                Json(json!({"released": new, "already": hashes.len() - new, "dry_run": true})).into_response()
+            }
+            (Err(e), _) | (_, Err(e)) => internal(e),
+        };
+    }
+    match state.node.gc_voice(from, to) {
+        Ok(report) => {
+            nudge_sync(&state);
+            Json(report).into_response()
+        }
+        Err(e) => internal(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RetireBody {
+    device_id: String,
+}
+
+/// `POST /api/devices/retire {device_id}` — the network stops counting this device when it asks who still has a file (a synced
+/// decision: use it for a device that is gone for good).
+async fn retire_device(State(state): State<SharedState>, Json(body): Json<RetireBody>) -> Response {
+    match state.journal().retire_device(&body.device_id) {
+        Ok(new) => {
+            nudge_sync(&state);
+            Json(json!({"ok": true, "new": new})).into_response()
+        }
+        Err(e) => internal(e),
     }
 }
 

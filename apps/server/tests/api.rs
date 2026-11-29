@@ -1182,3 +1182,36 @@ async fn retention_over_http_changes_what_this_device_keeps() {
     assert_eq!(router.clone().oneshot(post(r#"{"preset":"nope"}"#)).await.unwrap().status(), StatusCode::BAD_REQUEST);
     assert_eq!(router.oneshot(post("{}")).await.unwrap().status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn media_accounting_gc_and_retire_over_http() {
+    let (_d, state) = test_state().await;
+    state.node.capture_audio(b"a voice note".to_vec(), memorious_core::event::AudioKind::Voice).await.unwrap();
+    let router = app(wrap(state.clone()), None);
+    let post = |path: &'static str, body: &'static str| {
+        router.clone().oneshot(authed(Request::post(path)).header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap())
+    };
+
+    let resp = router.clone().oneshot(authed(Request::get("/api/media/accounting")).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let v = body_json(resp).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["items"][0]["verdict"], "held", "this device holds it");
+
+    // a dry run changes nothing
+    let v = body_json(post("/api/media/gc", r#"{"from":"oldest","to":"now","dry_run":true}"#).await.unwrap()).await;
+    assert_eq!((v["released"].as_u64(), v["dry_run"].as_bool()), (Some(1), Some(true)));
+    assert!(state.node.journal().released_by_self().unwrap().is_empty());
+    // the real thing releases the voice note, once
+    let v = body_json(post("/api/media/gc", r#"{"from":"oldest","to":"now"}"#).await.unwrap()).await;
+    assert_eq!(v["released"], 1);
+    let v = body_json(post("/api/media/gc", r#"{"from":"oldest","to":"now"}"#).await.unwrap()).await;
+    assert_eq!((v["released"].as_u64(), v["already"].as_u64()), (Some(0), Some(1)));
+    // junk bounds are a client error
+    assert_eq!(post("/api/media/gc", r#"{"from":"yesterday","to":"now"}"#).await.unwrap().status(), StatusCode::BAD_REQUEST);
+
+    let me = state.node.journal().device_id().to_string();
+    let body: &'static str = Box::leak(format!(r#"{{"device_id":"{me}"}}"#).into_boxed_str());
+    let v = body_json(post("/api/devices/retire", body).await.unwrap()).await;
+    assert_eq!(v["new"], true);
+}

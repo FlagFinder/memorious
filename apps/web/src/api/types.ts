@@ -431,6 +431,10 @@ export interface JournalApi {
   /** Media this device still waits for, and (web) a way to declare one lost for good so nothing waits for it. */
   missingMedia?(): Promise<MissingMediaItem[]>
   markMediaLost?(hash: string, reason?: string): Promise<void>
+  /** Who has each media file (see engine accounting.rs), and the actions on it. */
+  mediaAccounting?(): Promise<{ items: BlobAccountItem[]; self: string }>
+  gcVoice?(from: GcBound, to: GcBound, dryRun?: boolean): Promise<{ released: number; already: number }>
+  retireDevice?(deviceId: string): Promise<void>
   /** Desktop-only process handoff; browsers never own a local journal. */
   background?: {
     status(): Promise<BackgroundStatus>
@@ -466,6 +470,21 @@ export interface JoinAsk {
   /** With needs_passcode: one was tried and was wrong (false: none tried yet). */
   wrong_passcode?: boolean
 }
+
+export type HolderState = 'has' | 'lacks' | 'released' | 'unknown'
+export interface BlobAccountItem {
+  hash: string
+  capture: string
+  kind: string
+  recorded_at: number
+  origin: string
+  origin_name: string | null
+  bytes: number | null
+  devices: { device_id: string; name: string | null; state: HolderState }[]
+  /** held: somebody has it; nowhere: nobody does; unknown: some device has not said yet. */
+  verdict: 'held' | 'nowhere' | 'unknown'
+}
+export type GcBound = 'oldest' | 'now' | number
 
 /** A referenced media file this device does not hold and cannot get (nobody it knows holds it). */
 export interface MissingMediaItem {
