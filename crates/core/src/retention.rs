@@ -261,6 +261,20 @@ impl Journal {
     /// facts for every media capture, asks `disposition`, and keeps a hash only
     /// if *every* capture referencing it says evictable. Sorted, deduplicated.
     pub fn evictable_blob_hashes(&self, policy: &RetentionPolicy, now_ms: i64) -> Result<Vec<String>> {
+        // what the policy lets go, plus what this device itself released (manual GC): both are dropped and not fetched again
+        let mut out = self.policy_evictable_blob_hashes(policy, now_ms)?;
+        let own = self.released_by_self()?;
+        if !own.is_empty() {
+            let have: std::collections::HashSet<&String> = out.iter().collect();
+            let extra: Vec<String> = own.into_iter().filter(|h| !have.contains(h)).collect();
+            out.extend(extra);
+            out.sort();
+        }
+        Ok(out)
+    }
+
+    /// [`Self::evictable_blob_hashes`] by the retention policy alone (no releases): what `announce_retention_releases` publishes.
+    pub fn policy_evictable_blob_hashes(&self, policy: &RetentionPolicy, now_ms: i64) -> Result<Vec<String>> {
         if *policy == RetentionPolicy::KEEP_EVERYTHING {
             return Ok(Vec::new());
         }

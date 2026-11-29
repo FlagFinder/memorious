@@ -716,6 +716,8 @@ impl Node {
     /// `spawn` with an explicit blob-GC cadence (tests use a fast one).
     pub async fn spawn_with_gc_interval(journal: Journal, gc_interval: Duration) -> Result<Self> {
         journal.grandfather_known_peers()?;
+        // what retention lets this device drop is announced to the network (it used to be silent)
+        let _ = journal.announce_retention_releases(unix_now_ms());
         let journal = Arc::new(journal);
         let fs_store = {
             // Retention: the event log is the only GC root. Before each GC pass
@@ -1426,6 +1428,7 @@ impl Node {
         )
         .await
         .context("fetch blobs")?;
+        let _ = self.publish_media_report_if_due().await;
         Ok(report)
     }
 
@@ -1539,7 +1542,35 @@ impl Node {
             peer_media.as_ref(),
         )?;
         self.remember_peer_addr(addr);
+        // retention is time-driven: announce whatever has become droppable since the last time we looked
+        let _ = self.journal.announce_retention_releases(unix_now_ms());
         Ok(report)
+    }
+
+    /// Publish this device's media report when due (see `accounting.rs`): what it lacks, so every peer can tell who has what.
+    pub async fn publish_media_report_if_due(&self) -> Result<()> {
+        publish_media_report_if_due(&self.blobs, &self.journal).await
+    }
+
+    /// Who has each media file, who does not, and whether anyone does (see `accounting.rs`).
+    pub async fn media_accounting(&self) -> Result<Vec<crate::accounting::BlobAccount>> {
+        let mut held = HashSet::new();
+        for hex in self.journal.store.referenced_blob_hashes()? {
+            if held.contains(&hex) {
+                continue;
+            }
+            let hash: Hash = hex.parse().context("bad hash in log")?;
+            if self.blobs.has(hash).await? {
+                held.insert(hex);
+            }
+        }
+        self.journal.account_media(&held)
+    }
+
+    /// Manual GC of voice notes (not music, photos or video) from `from` to `to`: release them and announce it, so peers stop asking
+    /// this device for them. Entries and transcripts stay; the bytes go at the next blob GC pass.
+    pub fn gc_voice(&self, from: crate::release::GcBound, to: crate::release::GcBound) -> Result<crate::release::GcReport> {
+        self.journal.gc_voice(from, to, unix_now_ms())
     }
 
     /// The owner tapped accept on a knock: let that endpoint in. Its next sync (it keeps knocking) goes through.
@@ -1737,6 +1768,37 @@ impl Node {
 }
 
 /// Pull every blob referenced by the log that we don't hold, from `provider`.
+/// Referenced media a device neither holds nor may drop nor has declared lost, sorted.
+async fn missing_hashes(blobs: &BlobStore, journal: &Journal) -> Result<Vec<String>> {
+    let evictable: HashSet<String> = journal
+        .evictable_blob_hashes(&journal.retention_policy()?, unix_now_ms())?
+        .into_iter()
+        .collect();
+    let lost = journal.lost_blob_hashes()?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for hex in journal.store.referenced_blob_hashes()? {
+        if evictable.contains(&hex) || lost.contains(&hex) || !seen.insert(hex.clone()) {
+            continue;
+        }
+        let hash: Hash = hex.parse().context("bad hash in log")?;
+        if !blobs.has(hash).await? {
+            out.push(hex);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+async fn publish_media_report_if_due(blobs: &BlobStore, journal: &Journal) -> Result<()> {
+    let missing = missing_hashes(blobs, journal).await?;
+    let set: HashSet<String> = missing.iter().cloned().collect();
+    if journal.media_report_due(&set, unix_now_ms())? {
+        journal.publish_media_report(&missing)?;
+    }
+    Ok(())
+}
+
 /// Count referenced blobs against the store. One `has` per referenced hash:
 /// local lookups, cheap enough for every handshake.
 async fn media_held(blobs: &BlobStore, journal: &Journal) -> Result<MediaHeld> {
@@ -1853,6 +1915,8 @@ async fn fetch_missing_blobs(
         return Ok(0);
     };
 
+    // A relaxed policy takes its releases back first, so what it lets go of is fetched again below.
+    let _ = journal.announce_retention_releases(unix_now_ms());
     // Retention: don't pull back what this device's policy says it may drop
     // (retention.rs) — the GC would only remove it again.
     let evictable: HashSet<String> = journal
@@ -1860,11 +1924,22 @@ async fn fetch_missing_blobs(
         .into_iter()
         .collect();
     let lost = journal.lost_blob_hashes()?;
+    // Blobs the provider has released (retention or manual GC) are not worth asking it for.
+    let provider_device = journal
+        .store
+        .meta_get(&format!("peer_device:{}", provider.id))?
+        .and_then(|b| String::from_utf8(b).ok());
+    let released = if provider_device.is_some() { journal.released_map()? } else { Default::default() };
     let mut missing = Vec::new();
     let mut seen = HashSet::new();
     for hex in journal.store.referenced_blob_hashes()? {
         if evictable.contains(&hex) || lost.contains(&hex) {
             continue;
+        }
+        if let Some(dev) = &provider_device {
+            if released.get(&hex).is_some_and(|devices| devices.contains(dev)) {
+                continue;
+            }
         }
         let hash: Hash = hex.parse().context("bad hash in log")?;
         if !seen.insert(hash) {
@@ -2269,6 +2344,7 @@ impl ProtocolHandler for SyncProto {
         {
             tracing::warn!("responder blob fetch failed: {err:#}");
         }
+        let _ = publish_media_report_if_due(&self.blobs, &self.journal).await;
 
         connection.closed().await;
         Ok(())
