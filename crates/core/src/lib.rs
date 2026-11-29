@@ -17,6 +17,7 @@ pub mod lost_media;
 pub mod mcp;
 pub mod mcp_quic;
 pub mod media;
+pub mod mesh;
 pub mod migrate;
 pub mod node;
 pub mod oauth;

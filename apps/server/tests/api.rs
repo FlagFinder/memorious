@@ -1147,7 +1147,8 @@ async fn isolate_over_http_resets_the_node_in_place_and_keeps_the_journal() {
     let status = body_json(resp).await;
     assert_eq!(status["isolated"], true);
     assert_eq!(status["peers"].as_array().unwrap().len(), 0);
-    assert_eq!(status["events_total"].as_u64().unwrap(), events_before);
+    // (every event is still there; the new address is announced to the log, one more event — mesh.rs)
+    assert_eq!(status["events_total"].as_u64().unwrap(), events_before + 1);
 
     // and ending isolation lifts the block
     let resp = router.clone().oneshot(post(false)).await.unwrap();

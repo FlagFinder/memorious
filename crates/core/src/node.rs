@@ -828,6 +828,8 @@ impl Node {
             });
         }
 
+        // every device tells the log where it can be reached, so every other one can find it (mesh.rs)
+        let _ = journal.publish_own_endpoint(&endpoint.id().to_string());
         Ok(Self {
             sync_state: SyncState::default(),
             journal,
@@ -1544,6 +1546,7 @@ impl Node {
         self.remember_peer_addr(addr);
         // retention is time-driven: announce whatever has become droppable since the last time we looked
         let _ = self.journal.announce_retention_releases(unix_now_ms());
+        let _ = self.journal.publish_own_endpoint(&self.endpoint.id().to_string());
         Ok(report)
     }
 
@@ -1609,6 +1612,17 @@ impl Node {
                 ids.push((id, 0));
             }
         }
+        // the rest of the network (mesh.rs): every other device's endpoint is in the log; listing it makes the ping and sync loops dial it
+        let me = self.endpoint.id().to_string();
+        let mut introduced_device: HashMap<String, String> = HashMap::new();
+        for (device, endpoint) in self.journal.network_endpoints()? {
+            if endpoint != me && store.meta_get(&format!("peer_removed:{endpoint}"))?.is_none() {
+                if !ids.iter().any(|(i, _)| *i == endpoint) {
+                    ids.push((endpoint.clone(), 0));
+                }
+                introduced_device.insert(endpoint, device);
+            }
+        }
         for (endpoint_id, last_ok_ms) in ids {
             let endpoint_id_for_required = endpoint_id.clone();
             let meta_str = |prefix: &str| -> Option<String> {
@@ -1653,7 +1667,7 @@ impl Node {
                 }),
                 Err(_) => None,
             };
-            let device_id = meta_str("peer_device:");
+            let device_id = meta_str("peer_device:").or_else(|| introduced_device.get(&endpoint_id).cloned());
             let discovery = meta_str("peer_discovery:");
             let holdings = self.journal.peer_holdings(&endpoint_id)?;
             let events_held = holdings.heads.as_ref().map(|h| h.values().sum());
@@ -1668,7 +1682,9 @@ impl Node {
             };
             let attempt = self.sync_state.attempts.lock().unwrap().get(&endpoint_id).cloned().unwrap_or_default();
             let events_confirmed = holdings.confirmed.as_ref().map(|h| h.values().sum());
-            let label = meta_str("peer_label:");
+            let label = meta_str("peer_label:").or_else(|| {
+                introduced_device.get(&endpoint_id).and_then(|d| self.journal.device_names().ok().and_then(|n| n.get(d).cloned()))
+            });
             out.push(PeerInfo {
                 endpoint_id,
                 device_id,
