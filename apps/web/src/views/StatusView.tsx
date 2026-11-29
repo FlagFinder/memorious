@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, RetentionView, ArchiveExport, ArchiveOptions, AgentKey, DownloadFile, ExportReport, NetConfig, PeerBuild, PeerHistory, Knock, PeerInfo, PeerPing, Status, MissingMediaItem } from '../api'
+import { api, RetentionView, ArchiveExport, ArchiveOptions, AgentKey, DownloadFile, ExportReport, NetConfig, PeerBuild, PeerHistory, Knock, PeerInfo, PeerPing, Status, BlobAccountItem, HolderState, GcBound } from '../api'
 import { agoLabel, edgeKind } from '../components/PeerMap'
 import { PeerCards } from '../components/PeerCards'
 import { Appearance, onAppearanceChange, readAppearance, setAppearance } from '../appearance'
@@ -794,45 +794,106 @@ function ResetRow() {
   )
 }
 
-/** Media this device lacks and no device it knows can supply (for example a voice note the phone let go by its retention policy
- *  before this device joined). Declaring it lost is a synced fact: the entry and its transcript stay, nothing waits for the file. */
-function MissingMedia({ status, onChanged }: { status: Status; onChanged: () => void }) {
-  const m = status.media
-  const waiting = m ? m.referenced - m.held - (m.evictable ?? 0) - (m.lost ?? 0) : 0
-  const [items, setItems] = useState<MissingMediaItem[]>([])
-  const [busy, setBusy] = useState<string | null>(null)
+const STATE_LABEL: Record<HolderState, string> = { has: 'has it', lacks: 'lacks it', released: 'let it go', unknown: "hasn't said" }
+
+/** Is the whole network accounted for? Every media file that is not held by somebody, grouped by the device that made it: who has
+ *  it, who lacks it, who let it go, who has not said. The ways out are here too: declare a file lost, retire a device that is gone
+ *  for good, clear this device's voice notes. */
+function MediaAccounting() {
+  const [data, setData] = useState<{ items: BlobAccountItem[]; self: string } | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = useCallback(() => {
+    void api.mediaAccounting!().then(setData).catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+  }, [])
+  useEffect(() => { load() }, [load])
+  if (!data) return err ? <p className="error">{err}</p> : null
+
+  const name = (id: string, n: string | null) => n ?? `${id.slice(0, 8)}…${id.slice(-4)}`
+  const attention = data.items.filter((i) => i.verdict !== 'held')
+  const held = data.items.length - attention.length
+  const groups = new Map<string, BlobAccountItem[]>()
+  for (const i of attention) groups.set(i.origin, [...(groups.get(i.origin) ?? []), i])
+
+  async function act(work: () => Promise<unknown>) {
+    setBusy(true); setErr(null)
+    try { await work(); load() } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
+  const lost = (i: BlobAccountItem) => api.markMediaLost!(i.hash, 'no device that holds it is known')
+
+  return (
+    <div>
+      <p>
+        {attention.length === 0
+          ? `Every media file is held by a device (${held}).`
+          : `${held} held · ${attention.filter((i) => i.verdict === 'nowhere').length} nowhere · ${attention.filter((i) => i.verdict === 'unknown').length} waiting on a device`}
+      </p>
+      {[...groups.entries()].map(([origin, items]) => {
+        const nowhere = items.filter((i) => i.verdict === 'nowhere')
+        const silent = new Map<string, string>()
+        for (const i of items) for (const d of i.devices) if (d.state === 'unknown') silent.set(d.device_id, name(d.device_id, d.name))
+        return (
+          <div key={origin} style={{ marginBottom: 12 }}>
+            <b>From {name(origin, items[0].origin_name)}</b> ({items.length}){' '}
+            {nowhere.length > 1 && (
+              <button className="ghost" disabled={busy} onClick={() => void act(async () => { for (const i of nowhere) await lost(i) })}>
+                declare all {nowhere.length} lost
+              </button>
+            )}{' '}
+            {origin !== data.self && (
+              <button className="ghost danger" disabled={busy} onClick={() => void act(() => api.retireDevice!(origin))}>
+                retire this device
+              </button>
+            )}
+            {items.map((i) => (
+              <div key={i.hash} className="hint">
+                {i.kind} · {new Date(i.recorded_at).toLocaleDateString()}{i.bytes ? ` · ${Math.max(1, Math.round(i.bytes / 1024))} KB` : ''}
+                {' — '}
+                {i.devices.map((d) => `${name(d.device_id, d.name)} ${STATE_LABEL[d.state]}`).join(' · ')}{' '}
+                {i.verdict === 'nowhere' && (
+                  <button className="ghost" disabled={busy} onClick={() => void act(() => lost(i))}>declare lost</button>
+                )}
+                {i.verdict === 'unknown' && silent.size > 0 && <span> · waiting on {[...silent.values()].join(', ')}</span>}
+              </div>
+            ))}
+          </div>
+        )
+      })}
+      <ClearVoice onDone={load} />
+      {err && <p className="error">{err}</p>}
+    </div>
+  )
+}
+
+/** Clear this device's voice notes from `oldest` (or a date) to `now` (or a date). Voice notes only — not music, photos or video. The
+ *  entries and their transcripts stay; other devices are told, so they stop asking this one for the audio. */
+function ClearVoice({ onDone }: { onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [count, setCount] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const bound = (v: string, dflt: 'oldest' | 'now'): GcBound => (v ? new Date(v).getTime() : dflt)
   useEffect(() => {
-    if (waiting <= 0 || !api.missingMedia) { setItems([]); return }
-    void api.missingMedia().then(setItems).catch(() => {})
-  }, [waiting])
-  if (waiting <= 0 || items.length === 0) return null
-  async function lost(hash: string) {
-    setBusy(hash); setErr(null)
-    try {
-      await api.markMediaLost!(hash, 'no device that holds it is known')
-      setItems((xs) => xs.filter((x) => x.hash !== hash))
-      onChanged()
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(null)
-    }
+    if (!open) return
+    setCount(null)
+    void api.gcVoice!(bound(from, 'oldest'), bound(to, 'now'), true).then((r) => setCount(r.released)).catch(() => {})
+  }, [open, from, to])
+  if (!open) return <button className="ghost" onClick={() => setOpen(true)}>clear voice notes…</button>
+  async function run() {
+    setBusy(true); setErr(null)
+    try { await api.gcVoice!(bound(from, 'oldest'), bound(to, 'now')); setOpen(false); onDone() } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
   return (
-    <span className="behind">
-      {items.map((it) => (
-        <span key={it.hash} style={{ display: 'block' }}>
-          {it.kind ?? 'media'} from {it.recorded_at ? new Date(it.recorded_at).toLocaleDateString() : 'unknown date'} can't be found{' '}
-          {api.markMediaLost && (
-            <button className="ghost" disabled={busy === it.hash} onClick={() => void lost(it.hash)}>
-              {busy === it.hash ? '…' : 'declare lost'}
-            </button>
-          )}
-        </span>
-      ))}
-      {err && <span className="error">{err}</span>}
-    </span>
+    <div>
+      <label className="row">from <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /> {from ? '' : '(oldest)'}</label>
+      <label className="row">to <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /> {to ? '' : '(now)'}</label>
+      <p>{count === null ? '…' : `${count} voice note${count === 1 ? '' : 's'} will be cleared from this device.`}</p>
+      <button className="danger" disabled={busy || !count} onClick={() => void run()}>clear</button>{' '}
+      <button className="ghost" disabled={busy} onClick={() => setOpen(false)}>cancel</button>
+      {err && <p className="error">{err}</p>}
+    </div>
   )
 }
 
@@ -1055,7 +1116,6 @@ export function StatusView() {
                   {status.media && !!status.media.lost && ` · ${status.media.lost} lost for good`}
                 </span>
               )}
-              {row.isSelf && <MissingMedia status={status} onChanged={refresh} />}
               {!row.isSelf && row.peer && (
                 <>
                   <span>{discoveryLabel(row.peer)}</span>
@@ -1193,6 +1253,12 @@ export function StatusView() {
             <dd>
               <ExportRow />
             </dd>
+          </>
+        )}
+        {api.mediaAccounting && (
+          <>
+            <dt>media</dt>
+            <dd><MediaAccounting /></dd>
           </>
         )}
         {api.background && (

@@ -343,6 +343,26 @@ export const httpApi: JournalApi = {
     })
   },
 
+  async mediaAccounting() {
+    return json<{ items: import('./types').BlobAccountItem[]; self: string }>('/api/media/accounting')
+  },
+
+  async gcVoice(from: import('./types').GcBound, to: import('./types').GcBound, dryRun?: boolean) {
+    return json<{ released: number; already: number }>('/api/media/gc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from, to, dry_run: dryRun ?? false }),
+    })
+  },
+
+  async retireDevice(deviceId: string) {
+    await json('/api/devices/retire', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_id: deviceId }),
+    })
+  },
+
   logout() {
     setToken(null)
     window.dispatchEvent(new Event('journal:unauthorized'))
