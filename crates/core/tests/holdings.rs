@@ -29,13 +29,16 @@ async fn peers_report_events_and_media_held() {
     let jb = Journal::init_with_secret(&dir.path().join("b"), secret, "pw").unwrap();
     let b = Node::spawn(jb).await.unwrap();
     b.sync_with(&a.addr()).await.unwrap();
+    // each side publishes its media report once the first exchange is over; a second one carries those across
+    b.sync_with(&a.addr()).await.unwrap();
 
     // Both sides converged on events; both remember the other's heads.
     let a_heads = a.journal().store.heads().unwrap();
     assert_eq!(a_heads, b.journal().store.heads().unwrap());
+    let total: u64 = a_heads.values().sum();
     let a_sees_b = &a.peers().await.unwrap()[0];
     assert_eq!(a_sees_b.heads.as_ref(), Some(&a_heads));
-    assert_eq!(a_sees_b.events_held, Some(3));
+    assert_eq!(a_sees_b.events_held, Some(total));
     assert_eq!(a_sees_b.events_missing, Some(0));
     let b_sees_a = &b.peers().await.unwrap()[0];
     assert_eq!(b_sees_a.heads.as_ref(), Some(&a_heads));
@@ -45,16 +48,16 @@ async fn peers_report_events_and_media_held() {
     let media = b_sees_a.media.clone().expect("a's media tally");
     assert_eq!((media.referenced, media.held, media.evictable), (1, 1, 0));
     assert_eq!(b_sees_a.media_missing, Some(0));
-    // b's Hello went out before it had any events: an empty, complete tally.
+    // b's tally, from its second handshake: it holds the photo a sent it.
     let media = a_sees_b.media.clone().expect("b's media tally");
-    assert_eq!((media.referenced, media.held), (0, 0));
+    assert_eq!((media.referenced, media.held), (1, 1));
     assert_eq!(a_sees_b.media_missing, Some(0));
 
     // Status carries the totals the UI pairs the per-peer numbers with.
     let status = a.status_json().await.unwrap();
-    assert_eq!(status["events_total"], 3);
+    assert_eq!(status["events_total"], total);
     assert_eq!(status["media"]["held"], 1);
-    assert_eq!(status["peers"][0]["events_held"], 3);
+    assert_eq!(status["peers"][0]["events_held"], total);
     assert_eq!(status["health"]["color"], "green");
     assert_eq!(status["health"]["peers_behind"], 0);
 

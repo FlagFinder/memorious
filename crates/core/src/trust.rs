@@ -63,7 +63,12 @@ impl Journal {
         if cfg!(feature = "open-door") && self.store.meta_get(REQUIRE_APPROVAL)?.is_none() {
             return Ok(true);
         }
-        Ok(self.store.meta_get(&format!("{ALLOWED}{endpoint_id}"))?.is_some())
+        if self.store.meta_get(&format!("{ALLOWED}{endpoint_id}"))?.is_some() {
+            return Ok(true);
+        }
+        // a device the network knows (its endpoint is in the log, so a member accepted it) comes in without a second approval,
+        // unless the owner removed it here (mesh.rs)
+        self.is_introduced(endpoint_id)
     }
 
     /// Test builds only leave the door open; this makes one journal behave like a shipped build.
@@ -74,6 +79,7 @@ impl Journal {
     /// Let `endpoint_id` in (the owner tapped accept, or this device chose to dial it). Answers its knock, keeping the name the
     /// knocker gave (or its code) so the peer can be listed, as pending, before it has synced.
     pub fn allow_peer(&self, endpoint_id: &str) -> Result<()> {
+        self.store.meta_delete(&format!("peer_removed:{endpoint_id}"))?;
         let label = self
             .store
             .meta_get(&format!("{KNOCK}{endpoint_id}"))?
@@ -132,6 +138,8 @@ impl Journal {
         for prefix in PEER_KEYS {
             self.store.meta_delete(&format!("{prefix}{endpoint_id}"))?;
         }
+        // and the network's introduction no longer counts: it is a stranger again until accepted by hand
+        self.store.meta_set(&format!("peer_removed:{endpoint_id}"), b"1")?;
         Ok(())
     }
 

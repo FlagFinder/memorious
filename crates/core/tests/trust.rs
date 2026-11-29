@@ -13,6 +13,12 @@ fn strict(path: &std::path::Path) -> Journal {
     j
 }
 
+fn strict_with(path: &std::path::Path, secret: [u8; 32]) -> Journal {
+    let j = Journal::init_with_secret(path, secret, "pw").unwrap();
+    j.set_require_approval(true).unwrap();
+    j
+}
+
 #[test]
 fn a_knock_code_is_short_stable_and_differs_per_endpoint() {
     let a = knock_code("a".repeat(64).as_str());
@@ -225,3 +231,45 @@ async fn a_second_join_is_refused_before_it_touches_the_first_ones_journal() {
 }
 
 fn join_progress_none() -> bool { memorious_core::node::join_progress().is_none() }
+
+#[tokio::test]
+async fn peers_the_network_introduced_come_in_without_a_second_approval_until_removed() {
+    let dir = tempdir().unwrap();
+    let ja = strict(&dir.path().join("a"));
+    let secret = *ja.secret();
+    let a = Node::spawn(ja).await.unwrap();
+    let b = Node::spawn(strict_with(&dir.path().join("b"), secret)).await.unwrap();
+    let c = Node::spawn(strict_with(&dir.path().join("c"), secret)).await.unwrap();
+    let (b_id, c_id) = (b.endpoint().id().to_string(), c.endpoint().id().to_string());
+
+    // A's owner accepts B and C (one tap each, at A's door)
+    for n in [&b, &c] {
+        let err = n.sync_events_with(&a.addr()).await.err().expect("a stranger knocks first");
+        assert!(err.downcast_ref::<memorious_core::node::Knocking>().is_some());
+    }
+    for k in a.journal().knocks(memorious_core::store::now_ms()).unwrap() {
+        a.accept_knock(&k.endpoint_id).unwrap();
+    }
+    // everyone syncs through A, so every endpoint reaches every log
+    for _ in 0..2 {
+        b.sync_events_with(&a.addr()).await.unwrap();
+        c.sync_events_with(&a.addr()).await.unwrap();
+    }
+    assert!(b.journal().network_endpoints().unwrap().values().any(|e| *e == c_id), "B knows where C is");
+    assert!(c.journal().network_endpoints().unwrap().values().any(|e| *e == b_id));
+
+    // B and C never met, and C's owner never tapped accept for B: the network introduced it
+    assert!(b.peers().await.unwrap().iter().any(|p| p.endpoint_id == c_id && p.state == "pending"), "listed, so the loops dial it");
+    b.sync_events_with(&c.addr()).await.expect("introduced: no knock");
+    assert!(c.journal().knocks(memorious_core::store::now_ms()).unwrap().is_empty());
+
+    // C removes B: B is a stranger there again, whatever the log says, until accepted by hand
+    c.remove_peer(&b_id).unwrap();
+    let err = b.sync_events_with(&c.addr()).await.err().expect("removed → knock");
+    assert!(err.downcast_ref::<memorious_core::node::Knocking>().is_some());
+    assert!(!c.peers().await.unwrap().iter().any(|p| p.endpoint_id == b_id), "and not dialled by C");
+
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
