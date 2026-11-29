@@ -439,6 +439,54 @@ impl MobileJournal {
         self.node.journal().store.heads().map(|h| h.values().sum()).unwrap_or(0)
     }
 
+    /// Who has each media file (see core `accounting.rs`): `{"items":[…],"self":"dev-…"}`.
+    pub fn media_accounting_json(&self) -> Result<String> {
+        let items = rt().block_on(self.node.media_accounting())?;
+        Ok(json!({ "items": items, "self": self.node.journal().device_id() }).to_string())
+    }
+
+    /// Clear this device's voice notes (not music, photos or video) between `from` and `to` — "oldest", "now" or unix ms. With
+    /// `dry_run` only counts. Returns `{"released":n,"already":m}`.
+    pub fn gc_voice(&self, from: String, to: String, dry_run: bool) -> Result<String> {
+        use memorious_core::release::GcBound;
+        let bound = |s: &str| -> Result<GcBound> {
+            match s {
+                "oldest" => Ok(GcBound::Oldest),
+                "now" => Ok(GcBound::Now),
+                ms => ms
+                    .parse::<i64>()
+                    .map(GcBound::At)
+                    .map_err(|_| JournalError::Failure { msg: format!("not a time: {ms}") }),
+            }
+        };
+        let (from, to) = (bound(&from)?, bound(&to)?);
+        let journal = self.node.journal();
+        if dry_run {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let hashes = journal.voice_blob_hashes_between(from.ms(now), to.ms(now)).map_err(JournalError::from)?;
+            let already = journal.released_by_self().map_err(JournalError::from)?;
+            let new = hashes.iter().filter(|h| !already.contains(*h)).count();
+            return Ok(json!({ "released": new, "already": hashes.len() - new, "dry_run": true }).to_string());
+        }
+        let report = self.node.gc_voice(from, to).map_err(JournalError::from)?;
+        Ok(serde_json::to_string(&report).map_err(anyhow::Error::from)?)
+    }
+
+    /// Declare a media file lost for good (a synced fact): nothing waits for it any more.
+    pub fn mark_media_lost(&self, hash: String, reason: Option<String>) -> Result<()> {
+        self.node.journal().mark_media_lost(&hash, reason.as_deref()).map_err(JournalError::from)?;
+        Ok(())
+    }
+
+    /// The network stops counting this device when it asks who still has a file (a synced decision).
+    pub fn retire_device(&self, device_id: String) -> Result<()> {
+        self.node.journal().retire_device(&device_id).map_err(JournalError::from)?;
+        Ok(())
+    }
+
     /// Traffic-light replication state: {"color","pending","stalest_ms","peers"}.
     pub fn sync_health(&self) -> Result<String> {
         let now = std::time::SystemTime::now()
