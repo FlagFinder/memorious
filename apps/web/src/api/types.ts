@@ -164,9 +164,12 @@ export interface SyncHealth {
 }
 
 export interface NetConfig {
-  relay_mode: 'default' | 'custom' | 'disabled' | string
+  /** default = Memorious's relay first, then n0's; n0 = n0's only; custom = relay_urls; disabled = direct only. */
+  relay_mode: 'default' | 'n0' | 'custom' | 'disabled' | string
   relay_urls: string[]
   public_lookup: boolean
+  /** Find peers on the local network (mDNS). */
+  local_discovery?: boolean
 }
 
 /** An MCP agent key (never the secret itself — only shown once, inside the ticket). */

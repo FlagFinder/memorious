@@ -239,10 +239,12 @@ function NetworkForm({ net, onSaved }: { net: NetConfig; onSaved: () => void }) 
   const [mode, setMode] = useState(net.relay_mode)
   const [urls, setUrls] = useState(net.relay_urls.join('\n'))
   const [lookup, setLookup] = useState(net.public_lookup)
+  const [local, setLocal] = useState(net.local_discovery !== false)
   const [msg, setMsg] = useState<string | null>(null)
   const dirty =
     mode !== net.relay_mode ||
     lookup !== net.public_lookup ||
+    local !== (net.local_discovery !== false) ||
     urls.split('\n').map((u) => u.trim()).filter(Boolean).join('\n') !== net.relay_urls.join('\n')
 
   async function save() {
@@ -252,6 +254,7 @@ function NetworkForm({ net, onSaved }: { net: NetConfig; onSaved: () => void }) 
         relay_mode: mode,
         relay_urls: mode === 'custom' ? urls.split('\n').map((u) => u.trim()).filter(Boolean) : [],
         public_lookup: lookup,
+        local_discovery: local,
       })
       setMsg('saved — applies when this peer restarts')
       onSaved()
@@ -264,7 +267,11 @@ function NetworkForm({ net, onSaved }: { net: NetConfig; onSaved: () => void }) 
     <div className="net-form">
       <label className="net-row">
         <input type="radio" name="relay" checked={mode === 'default'} onChange={() => setMode('default')} />
-        n0 public relays (default)
+        Memorious relay first, then n0's public relays (default)
+      </label>
+      <label className="net-row">
+        <input type="radio" name="relay" checked={mode === 'n0'} onChange={() => setMode('n0')} />
+        n0 public relays only
       </label>
       <label className="net-row">
         <input type="radio" name="relay" checked={mode === 'custom'} onChange={() => setMode('custom')} />
@@ -281,6 +288,10 @@ function NetworkForm({ net, onSaved }: { net: NetConfig; onSaved: () => void }) 
       <label className="net-row">
         <input type="radio" name="relay" checked={mode === 'disabled'} onChange={() => setMode('disabled')} />
         no relays — direct connections only
+      </label>
+      <label className="net-row lookup">
+        <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} />
+        find and announce this peer on the local network (mDNS)
       </label>
       <label className="net-row lookup">
         <input type="checkbox" checked={lookup} onChange={(e) => setLookup(e.target.checked)} />

@@ -366,7 +366,8 @@ pub struct PeerSync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetConfig {
-    /// "default" = n0's public relays, "custom" = `relay_urls`, "disabled" =
+    /// "default" = Memorious's own relay first, then n0's public relays (any of them can carry a connection; the home relay is the
+    /// nearest that answers), "n0" = n0's public relays only, "custom" = `relay_urls`, "disabled" =
     /// direct connections only (LAN / tickets with reachable addresses).
     pub relay_mode: String,
     pub relay_urls: Vec<String>,
@@ -411,7 +412,7 @@ impl Journal {
     /// Validate and store the network configuration. Applied on next spawn.
     pub fn set_net_config(&self, cfg: &NetConfig) -> Result<()> {
         match cfg.relay_mode.as_str() {
-            "default" | "disabled" => {}
+            "default" | "n0" | "disabled" => {}
             "custom" => {
                 if cfg.relay_urls.is_empty() {
                     bail!("custom relay mode needs at least one relay url");
@@ -422,7 +423,7 @@ impl Journal {
                         .with_context(|| format!("bad relay url: {url}"))?;
                 }
             }
-            other => bail!("unknown relay mode: {other} (default/custom/disabled)"),
+            other => bail!("unknown relay mode: {other} (default/n0/custom/disabled)"),
         }
         self.store
             .meta_set(NET_CONFIG_KEY, &serde_json::to_vec(cfg)?)
@@ -776,6 +777,20 @@ impl n0_future::Stream for BlobPlaintext {
     }
 }
 
+/// Memorious's own relay, tried first by every device that has not been configured otherwise.
+pub const MEMORIOUS_RELAY: &str = "https://relay.ponelat.com";
+
+/// The relays of the default mode: Memorious's own first, then every one of n0's. A device connects through whichever answers
+/// nearest and can reach a peer homed on any of them, so devices on different lists still meet.
+pub fn default_relay_map() -> Result<iroh::RelayMap> {
+    let own: iroh::RelayUrl = MEMORIOUS_RELAY.parse().context("bad built-in relay url")?;
+    let map = iroh::RelayMap::from_iter([own]);
+    for relay in iroh::endpoint::default_relay_mode().relay_map().relays::<Vec<_>>() {
+        map.insert(relay.url.clone(), relay);
+    }
+    Ok(map)
+}
+
 /// Bind an iroh endpoint with this device's key, shaped by the journal's per-device net config (presets::N0 minus whatever the owner
 /// turned off).
 async fn bind_endpoint(journal: &Journal, secret_key: SecretKey) -> Result<(Endpoint, connect::Resolvers)> {
@@ -788,7 +803,8 @@ async fn bind_endpoint(journal: &Journal, secret_key: SecretKey) -> Result<(Endp
                 .map(|u| u.parse().with_context(|| format!("bad relay url: {u}")))
                 .collect::<Result<Vec<_>>>()?,
         ),
-        _ => iroh::endpoint::default_relay_mode(),
+        "n0" => iroh::endpoint::default_relay_mode(),
+        _ => iroh::RelayMode::Custom(default_relay_map()?),
     };
     let mut builder = Endpoint::builder(presets::Minimal).secret_key(secret_key).relay_mode(relay_mode);
     if cfg.public_lookup {
