@@ -528,7 +528,7 @@ async fn capture_audio(
 /// Probe every known peer: reachable = the ordinary sync handshake answered
 /// (crates/core: Node::ping_peers). Cheap when converged; heals when behind.
 async fn ping_peers(State(state): State<SharedState>) -> Response {
-    match state.node.ping_peers(std::time::Duration::from_secs(4)).await {
+    match state.node.ping_peers(memorious_core::node::REACH_BUDGET).await {
         Ok(pings) => Json(json!({ "pings": pings })).into_response(),
         Err(e) => internal(e),
     }
