@@ -2,7 +2,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerE
 import { api } from '../api'
 import { CanvasController, DEFAULT_SETTINGS, type Settings, type UiTool } from './controller'
 import { CanvasData } from './sync'
-import { onAppearanceChange, readAppearance, setAppearance } from '../appearance'
 import { renderSample, type Layers, type Tool, type View } from './ink'
 import { VIEW_KEY, clientId, fromShared, readShared, toShared } from './viewsync'
 import { loadJSON, monthKey, monthsWithContent, saveJSON } from './store'
@@ -21,11 +20,6 @@ const K_DIM = 'memorious.canvas.dim' // 'off' = earlier periods at full brightne
 
 
 const isDraw = (t: UiTool): t is Tool => t === 'pencil' || t === 'pen' || t === 'eraser'
-const isDark = () => {
-  const a = readAppearance()
-  return a === 'dark' || (a === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-}
-
 /** Line icons (stroke = currentColor). */
 const Icon = ({ d, size = 20, dash }: { d: string; size?: number; dash?: boolean }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash ? '3 3' : undefined} aria-hidden>
@@ -48,8 +42,6 @@ const ICONS = {
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9v.01',
   pan: 'M8 13V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6a1.5 1.5 0 013 0v7M17 11a1.5 1.5 0 013 0v4c0 4-3 6-7 6-3 0-5-1.5-6.5-4L5 13.5a1.5 1.5 0 012.5-1.5L8 13', // a hand: drag the canvas instead of drawing
   options: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6',
-  sun: 'M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5',
-  moon: 'M20 14A8 8 0 1110 4a6.5 6.5 0 0010 10z',
 }
 /** The pen is the one solid icon: a filled body with the nib's slit knocked out (a mask, so it works on any button colour), drawn a
  *  little smaller than the outline icons so its weight matches the pencil's. */
@@ -192,7 +184,6 @@ export function CanvasView() {
 
   const [tool, setToolState] = useState<UiTool>('pencil')
   const [prevTool, setPrevTool] = useState<UiTool | null>(null)
-  const [dark, setDark] = useState(isDark)
   const [touch, setTouch] = useState<boolean>(() => {
     const v = localStorage.getItem(K_TOUCH)
     return v ? v === 'on' : window.matchMedia('(pointer: coarse)').matches // phones draw with a finger by default
@@ -330,17 +321,6 @@ export function CanvasView() {
     },
     [known, shownMonths, now],
   )
-
-  useEffect(() => {
-    const f = () => setDark(isDark())
-    const m = window.matchMedia('(prefers-color-scheme: dark)')
-    m.addEventListener('change', f)
-    const off = onAppearanceChange(f)
-    return () => {
-      m.removeEventListener('change', f)
-      off()
-    }
-  }, [])
 
   const pickTool = useCallback((t: UiTool) => ctl.current?.setTool(t), []) // the controller reports back through onTool
   const onSetting = useCallback((t: Tool, s: { size?: number; op?: number }) => {
@@ -575,14 +555,6 @@ export function CanvasView() {
         <div className="canvas-pop options">
           <Sliders tool={tool} settings={settings} onSetting={onSetting} zoom={ctl.current?.view.z ?? 1} />
           <div className="canvas-row">
-            <button
-              className="canvas-btn icon"
-              title={dark ? 'light' : 'dark'}
-              aria-label={dark ? 'light' : 'dark'}
-              onClick={() => setAppearance(dark ? 'light' : 'dark')}
-            >
-              <Icon d={dark ? ICONS.sun : ICONS.moon} />
-            </button>
             <button className={'canvas-btn' + (touch ? ' on' : '')} onClick={toggleTouch}>
               finger
             </button>
