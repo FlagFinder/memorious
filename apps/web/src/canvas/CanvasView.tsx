@@ -16,6 +16,7 @@ const K_LAYERS = 'memorious.canvas.layers'
 const K_VIEW = 'memorious.canvas.view'
 const K_TOUCH = 'memorious.canvas.touch'
 const K_MINI = 'memorious.canvas.minimap'
+const K_MINI_OPEN = 'memorious.canvas.minimapOpen' // out (default) or collapsed to a small button
 const K_DIM = 'memorious.canvas.dim' // 'off' = earlier periods at full brightness; anything else = dimmed
 
 
@@ -200,6 +201,7 @@ export function CanvasView() {
   const [zoom, setZoom] = useState(1)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [mini, setMini] = useState(() => localStorage.getItem(K_MINI) === 'on')
+  const [miniOpen, setMiniOpen] = useState(() => localStorage.getItem(K_MINI_OPEN) !== 'closed')
   const [dim, setDim] = useState(() => localStorage.getItem(K_DIM) !== 'off')
   const [hideCur, setHideCur] = useState(false) // this period hidden, to see the earlier ones underneath (not remembered)
   const [panel, setPanel] = useState<'tools' | 'options' | null>(null)
@@ -276,7 +278,7 @@ export function CanvasView() {
     )
     ctl.current = c
     c.layers = layers
-    c.setMinimap(mini)
+    c.setMinimap(mini, miniOpen)
     c.setDim(dim)
     c.setTool('pencil')
     c.rebuild()
@@ -494,11 +496,17 @@ export function CanvasView() {
     ctl.current?.setDim(next)
     publishRef.current(true)
   }
+  const toggleMiniOpen = () => {
+    const next = !miniOpen
+    setMiniOpen(next)
+    localStorage.setItem(K_MINI_OPEN, next ? 'open' : 'closed')
+    ctl.current?.setMinimap(mini, next)
+  }
   const toggleMini = () => {
     const next = !mini
     setMini(next)
     localStorage.setItem(K_MINI, next ? 'on' : 'off')
-    ctl.current?.setMinimap(next)
+    ctl.current?.setMinimap(next, miniOpen)
   }
   // the layer toggles, in the options panel and the right-click menu
   const layerChecks = (
@@ -607,7 +615,19 @@ export function CanvasView() {
         </div>
       )}
 
-      {/* zoom: out / percent (tap = back to 100%) / in, under the minimap; without the minimap just a reset button */}
+      {/* the minimap is drawn by the controller (top right); this collapses it to a map button in the same corner and back */}
+      {mini && miniOpen && (
+        <button className="canvas-mini-collapse" aria-label="collapse minimap" title="collapse the minimap" onClick={toggleMiniOpen}>
+          <Icon d="M7 14l5-5 5 5" size={14} />
+        </button>
+      )}
+      {mini && !miniOpen && (
+        <button className="canvas-btn canvas-mini-open" aria-label="show minimap" title="show the minimap" onClick={toggleMiniOpen}>
+          <Icon d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14" size={18} />
+        </button>
+      )}
+
+      {/* zoom: out / percent (tap = back to 100%) / in; without the minimap just a reset button */}
       {mini ? (
         <div className="canvas-zoom">
           <button className="canvas-btn" title="zoom out" aria-label="zoom out" onClick={() => ctl.current?.zoomBy(1 / 1.25)}>
