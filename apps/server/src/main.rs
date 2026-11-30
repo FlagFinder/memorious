@@ -80,6 +80,7 @@ async fn main() -> Result<()> {
     // Converges with every known peer immediately, then on a timer, for as
     // long as this process is up — no external cron required.
     memorious_server::peer_ping::spawn(state.clone());
+    memorious_server::eph_relay::spawn(state.clone());
     let router = app(state.clone(), web_dist);
 
     // devhost proxies 127.0.0.1; bind IPv4 explicitly (Caddy won't reach [::1]).
