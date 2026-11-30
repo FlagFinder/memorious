@@ -315,7 +315,7 @@ async fn dispatch(
             )
         }
         "ping_peers" => {
-            Ok(json!({"pings": node.ping_peers(std::time::Duration::from_secs(4)).await?}))
+            Ok(json!({"pings": node.ping_peers(crate::node::REACH_BUDGET).await?}))
         }
         "search" => {
             let query = request.params["query"].as_str().unwrap_or("");

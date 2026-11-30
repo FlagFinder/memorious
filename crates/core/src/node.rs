@@ -48,6 +48,11 @@ pub const SYNC_ALPN: &[u8] = b"memorious/sync/1";
 /// otherwise pay in full. Data transfer is deliberately unbudgeted — a big
 /// media sync over a slow link may take minutes.
 pub const SYNC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a ping waits for a peer to answer before calling it unreachable. Covers every channel of the ladder (`connect.rs`) and the
+/// handshake; the transfer after that has its own, much longer, budget ([`TRANSFER_BUDGET`]).
+pub const REACH_BUDGET: Duration = Duration::from_secs(14);
+/// How long a ping lets an already-answering peer keep transferring before it moves on (the rest happens next round).
+pub const TRANSFER_BUDGET: Duration = Duration::from_secs(120);
 const AUTH_CONTEXT: &[u8; 32] = b"memorious auth v0 context key 32";
 /// Close code used when the peer fails journal-secret auth.
 const CLOSE_BAD_AUTH: u32 = 1;
@@ -593,6 +598,8 @@ struct SyncState {
     schedule: Mutex<Schedule>,
     /// The last few real dials per peer, newest first (`connect.rs`).
     reports: Mutex<HashMap<String, connect::ReportQueue>>,
+    /// Why a ping stopped waiting for a sync it then dropped, by peer: shown instead of a vague "no answer". `None` text = not a failure.
+    cancel_note: Mutex<HashMap<String, Option<String>>>,
 }
 
 #[derive(Default, Clone)]
@@ -629,7 +636,12 @@ impl<'a> AttemptGuard<'a> {
 
 impl Drop for AttemptGuard<'_> {
     fn drop(&mut self) {
-        let error = self.outcome.take().unwrap_or_else(|| Some("no answer in time".into()));
+        let error = self.outcome.take().unwrap_or_else(|| {
+            match self.state.cancel_note.lock().unwrap().remove(&self.peer) {
+                Some(note) => note,
+                None => Some("stopped before it finished".into()),
+            }
+        });
         let mut map = self.state.attempts.lock().unwrap();
         let a = map.entry(self.peer.clone()).or_default();
         a.in_flight = a.in_flight.saturating_sub(1);
@@ -1621,12 +1633,19 @@ impl Node {
     /// Event-log-only round-trip: timelines converge, media stays deferred. Records the attempt (in flight, then how it went)
     /// for the Peers page.
     pub async fn sync_events_with(&self, addr: &EndpointAddr) -> Result<SyncReport> {
+        self.sync_events_with_reach(addr, None).await
+    }
+
+    /// [`Self::sync_events_with`], telling `reached` the moment the peer has answered the handshake: from there the peer is known to be
+    /// there, and only the transfer is left. A caller with a short budget for *reaching* peers (the ping) uses it so that a slow transfer
+    /// is not mistaken for an unreachable peer, and cut off.
+    pub async fn sync_events_with_reach(&self, addr: &EndpointAddr, reached: Option<Arc<tokio::sync::Notify>>) -> Result<SyncReport> {
         let guard = AttemptGuard::begin(&self.sync_state, addr.id.to_string());
         let mut result = Err(anyhow::anyhow!("no door secret"));
         let mut used_current = false;
         for door in self.journal.door_attempts(&addr.id.to_string()) {
             used_current = door == self.journal.door();
-            result = self.sync_events_with_inner(addr, door).await;
+            result = self.sync_events_with_inner(addr, door, &reached).await;
             if !matches!(&result, Err(e) if e.downcast_ref::<BadDoor>().is_some()) {
                 break;
             }
@@ -1645,7 +1664,7 @@ impl Node {
         result
     }
 
-    async fn sync_events_with_inner(&self, addr: &EndpointAddr, door: [u8; SECRET_LEN]) -> Result<SyncReport> {
+    async fn sync_events_with_inner(&self, addr: &EndpointAddr, door: [u8; SECRET_LEN], reached: &Option<Arc<tokio::sync::Notify>>) -> Result<SyncReport> {
         if self.journal.is_isolated()? {
             anyhow::bail!("this peer is isolated: end isolation before syncing");
         }
@@ -1694,6 +1713,11 @@ impl Node {
                 }
             }
         };
+
+        // the peer answered: from here it is only the transfer
+        if let Some(n) = reached {
+            n.notify_one();
+        }
 
         // Receive what we're missing.
         let write_only = self.journal.is_write_only()?;
@@ -2310,13 +2334,49 @@ impl Node {
             }
         };
         let start = std::time::Instant::now();
-        match tokio::time::timeout(timeout, self.sync_events_with(&addr)).await {
-            Ok(Ok(_)) => {
-                ping.ok = true;
-                ping.rtt_ms = Some(start.elapsed().as_millis() as u64);
+        // `timeout` is the budget for *reaching* the peer. Once it has answered, the transfer runs on to the end (up to
+        // TRANSFER_BUDGET) instead of being cancelled half way and reported as a failure.
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let sync = self.sync_events_with_reach(&addr, Some(reached.clone()));
+        tokio::pin!(sync);
+        let reach_deadline = tokio::time::sleep(timeout);
+        tokio::pin!(reach_deadline);
+        let mut reached_at: Option<Duration> = None;
+        let transfer_deadline = tokio::time::sleep(Duration::from_secs(60 * 60 * 24));
+        tokio::pin!(transfer_deadline);
+        loop {
+            tokio::select! {
+                r = &mut sync => {
+                    match r {
+                        Ok(_) => {
+                            ping.ok = true;
+                            ping.rtt_ms = Some(reached_at.unwrap_or_else(|| start.elapsed()).as_millis() as u64);
+                        }
+                        Err(err) => ping.error = Some(format!("{err:#}")),
+                    }
+                    break;
+                }
+                _ = reached.notified(), if reached_at.is_none() => {
+                    reached_at = Some(start.elapsed());
+                    transfer_deadline.as_mut().reset(tokio::time::Instant::now() + TRANSFER_BUDGET);
+                }
+                _ = &mut reach_deadline, if reached_at.is_none() => {
+                    let tried = self.last_connect(endpoint_id).map(|r| r.attempts.iter().filter(|a| a.outcome != "not needed").count()).unwrap_or(0);
+                    let why = format!("no answer within {} s ({tried} way(s) of reaching it tried)", timeout.as_secs());
+                    self.sync_state.cancel_note.lock().unwrap().insert(endpoint_id.to_string(), Some(why.clone()));
+                    ping.error = Some(why);
+                    break;
+                }
+                _ = &mut transfer_deadline, if reached_at.is_some() => {
+                    // it is there and answering, only slow: this is not a failed link, and the rest comes next round
+                    ping.ok = true;
+                    ping.rtt_ms = reached_at.map(|d| d.as_millis() as u64);
+                    ping.error = Some(format!("still transferring after {} s; carries on next round", TRANSFER_BUDGET.as_secs()));
+                    // it is there and answering, so this is not a failed attempt
+                    self.sync_state.cancel_note.lock().unwrap().insert(endpoint_id.to_string(), None);
+                    break;
+                }
             }
-            Ok(Err(err)) => ping.error = Some(format!("{err:#}")),
-            Err(_) => ping.error = Some(format!("no answer within {}s", timeout.as_secs())),
         }
         if !ping.ok {
             let _ = self.journal.note_link(endpoint_id, false, unix_now_ms());

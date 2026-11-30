@@ -272,7 +272,7 @@ impl MobileJournal {
     /// POST /api/peers/ping.
     pub fn ping_peers_json(&self) -> Result<String> {
         let pings = rt()
-            .block_on(self.node.ping_peers(std::time::Duration::from_secs(4)))?;
+            .block_on(self.node.ping_peers(memorious_core::node::REACH_BUDGET))?;
         Ok(serde_json::json!({ "pings": pings }).to_string())
     }
 

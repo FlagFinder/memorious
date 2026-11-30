@@ -794,3 +794,12 @@
   Swift with the system Bonjour (no multicast entitlement: `NSBonjourServices` + the Local Network permission) through
   `Node::lan_advertisement` / `lan_found` / `lan_lost`; macOS, Linux, Windows and the server do it in Rust (`mdns-sd`). iroh's own mDNS stays on
   except on iOS.
+
+## 2026-11-30 — pings reach, they do not cancel
+
+- A ping's budget (`REACH_BUDGET`, 14 s) is for *reaching* a peer (every channel of the ladder + the handshake). Once the peer answers, the transfer runs on to the
+  end (`TRANSFER_BUDGET`, 120 s) instead of being cancelled half way and reported as a failure; a cancelled attempt now says why. Failed peers that were alive in
+  the last day are retried after 20 s, 60 s and 3 min instead of waiting for the next round.
+- The ladder dials less: the relay-only channel is for the debug probe only (iroh already races relay and direct paths inside one dial), the cache tries 2
+  addresses, channels start 1.2 s apart, and a peer that failed twice in a row is dialled with just `given`, `bonjour` and `auto` until one works. (The
+  extra dials of the first ladder were making the relay rate-limit.)

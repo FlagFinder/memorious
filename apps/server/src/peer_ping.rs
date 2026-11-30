@@ -8,16 +8,51 @@ use std::time::Duration;
 
 use crate::AppState;
 
-const PING_TIMEOUT: Duration = Duration::from_secs(4);
+const PING_TIMEOUT: Duration = memorious_core::node::REACH_BUDGET;
 
-/// One round: ping every known peer, log the reachable count.
+/// A peer that answered within this long ago is expected to be around: when it does not answer, try again soon rather than in 15 minutes.
+const RECENT_MS: i64 = 24 * 60 * 60 * 1000;
+/// Waits before each quick retry of a recently-alive peer that failed.
+const RETRY_AFTER: [Duration; 3] = [Duration::from_secs(20), Duration::from_secs(60), Duration::from_secs(180)];
+
+/// One round: ping every known peer, log the reachable count, then retry the recently-alive ones that did not answer.
 pub async fn ping_once(state: &AppState) {
-    match state.node.ping_peers(PING_TIMEOUT).await {
-        Ok(pings) => {
-            let ok = pings.iter().filter(|p| p.ok).count();
-            tracing::info!("peer ping: {ok}/{} reachable", pings.len());
+    let pings = match state.node.ping_peers(PING_TIMEOUT).await {
+        Ok(pings) => pings,
+        Err(err) => {
+            tracing::warn!("peer ping failed: {err:#}");
+            return;
         }
-        Err(err) => tracing::warn!("peer ping failed: {err:#}"),
+    };
+    let ok = pings.iter().filter(|p| p.ok).count();
+    tracing::info!("peer ping: {ok}/{} reachable", pings.len());
+
+    let last_ok: std::collections::HashMap<String, i64> = state
+        .node
+        .peers()
+        .await
+        .map(|v| v.into_iter().map(|p| (p.endpoint_id, p.last_ok_ms)).collect())
+        .unwrap_or_default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let mut waiting: Vec<(String, Option<String>)> = pings
+        .iter()
+        .filter(|p| !p.ok && last_ok.get(&p.endpoint_id).is_some_and(|ms| now - ms < RECENT_MS))
+        .map(|p| (p.endpoint_id.clone(), p.device_id.clone()))
+        .collect();
+    for delay in RETRY_AFTER {
+        if waiting.is_empty() {
+            break;
+        }
+        tokio::time::sleep(delay).await;
+        let mut still = Vec::new();
+        for (id, dev) in waiting {
+            if state.node.ping_peer(&id, dev.clone(), PING_TIMEOUT).await.ok {
+                tracing::info!("peer {} answered on retry", &id[..id.len().min(10)]);
+            } else {
+                still.push((id, dev));
+            }
+        }
+        waiting = still;
     }
 }
 

@@ -14,7 +14,9 @@
 //! | `auto`   | the id alone: iroh's own lookup and hole punching decide                  |
 //!
 //! `connect_ladder` starts the channels in that order, each [`STAGGER`] after the one before, and the first to connect wins; the others
-//! are dropped. Two channels that resolve to the same address are tried once. Every attempt, win or not, goes in a [`ConnectReport`]
+//! are dropped. (The `relay` channel is for the debug probe only: iroh already races the relay against direct paths inside one dial, so a
+//! separate relay dial only adds load to the relay. A peer that has failed several dials in a row gets just `given`, `bonjour` and `auto`,
+//! until one works, so a dead peer does not cost seven dials a round.) Two channels that resolve to the same address are tried once. Every attempt, win or not, goes in a [`ConnectReport`]
 //! kept per peer (the Peers page shows the last one), and a peer that synced has the address it actually used remembered for next time.
 //! `probe_peer` is the verbose version for the debug screen: every channel on its own, one after another, nothing skipped.
 
@@ -29,7 +31,7 @@ use n0_future::StreamExt;
 use super::*;
 
 /// Delay between starting one channel and the next.
-const STAGGER: Duration = Duration::from_millis(900);
+const STAGGER: Duration = Duration::from_millis(1200);
 /// Longest a single connect may take.
 const STEP_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long to wait for a local-network announcement.
@@ -39,7 +41,9 @@ const RESOLVE_DNS: Duration = Duration::from_secs(4);
 /// Per-channel budget in the debug probe, which is not racing anything.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const CACHE_MAX: usize = 6;
-const CACHE_TRY: usize = 3;
+const CACHE_TRY: usize = 2;
+/// After this many failed dials in a row a peer is dialled the light way (see `plan_steps`) until one works.
+const LIGHT_AFTER: usize = 2;
 const REPORTS_KEPT: usize = 8;
 const CACHE_KEY: &str = "addr_cache:";
 
@@ -203,10 +207,11 @@ impl Node {
     }
 
     /// The channels to try for `given`, in order, with the addresses that are already known; `lan` and `dns` resolve when they run.
-    fn plan_steps(&self, given: &EndpointAddr) -> Vec<Plan> {
+    fn plan_steps(&self, given: &EndpointAddr, full: bool) -> Vec<Plan> {
         let id = given.id;
         let me = id.to_string();
         let r = self.resolvers();
+        let light = !full && self.failing_streak(&me) >= LIGHT_AFTER;
         let mut plans: Vec<Plan> = Vec::new();
         let mut seen: Vec<EndpointAddr> = Vec::new();
         let mut push = |plans: &mut Vec<Plan>, name: &'static str, addr: EndpointAddr| {
@@ -227,20 +232,22 @@ impl Node {
             // always listed, even when it is the same address as another channel: the report should say it was announced
             plans.push(Plan::Fixed("bonjour", a));
         }
-        for c in self.journal.addr_cache(&me).into_iter().take(CACHE_TRY) {
-            if let Ok(a) = c.addr.to_addr() {
-                push(&mut plans, "recent", a);
-            }
-        }
         let known = self.stored_peer_addr(&me).ok().flatten();
-        if let Some(a) = known.clone() {
-            push(&mut plans, "known", a);
-        }
-        if r.mdns.is_some() {
-            plans.push(Plan::Lan);
-        }
-        if r.dns.is_some() {
-            plans.push(Plan::Dns);
+        if !light {
+            for c in self.journal.addr_cache(&me).into_iter().take(CACHE_TRY) {
+                if let Ok(a) = c.addr.to_addr() {
+                    push(&mut plans, "recent", a);
+                }
+            }
+            if let Some(a) = known.clone() {
+                push(&mut plans, "known", a);
+            }
+            if r.mdns.is_some() {
+                plans.push(Plan::Lan);
+            }
+            if r.dns.is_some() {
+                plans.push(Plan::Dns);
+            }
         }
         // the home relay alone, from the first relay URL we know of
         let relay = given
@@ -251,7 +258,7 @@ impl Node {
             .or_else(|| {
                 self.journal.addr_cache(&me).iter().find_map(|c| c.addr.to_addr().ok().and_then(|a| a.relay_urls().next().cloned()))
             });
-        if let Some(url) = relay {
+        if let (true, Some(url)) = (full, relay) {
             let mut a = EndpointAddr::new(id);
             a.addrs.insert(TransportAddr::Relay(url));
             push(&mut plans, "relay", a);
@@ -350,7 +357,7 @@ impl Node {
         let peer = id.to_string();
         let started = Instant::now();
         let deadline = started + SYNC_CONNECT_TIMEOUT;
-        let plans = self.plan_steps(given);
+        let plans = self.plan_steps(given, false);
         let tried = Mutex::new(Vec::new());
         let mut futs = FuturesUnordered::new();
         for (order, plan) in plans.iter().cloned().enumerate() {
@@ -436,6 +443,11 @@ impl Node {
         self.journal.remember_good_addr(&peer, &used, &channel, rtt);
     }
 
+    /// How many dials of this peer in a row have failed, newest first.
+    fn failing_streak(&self, peer: &str) -> usize {
+        self.sync_state.reports.lock().unwrap().get(peer).map(|q| q.iter().take_while(|r| r.winner.is_none()).count()).unwrap_or(0)
+    }
+
     /// The last real dial of a peer.
     pub fn last_connect(&self, endpoint_id: &str) -> Option<ConnectReport> {
         self.sync_state.reports.lock().unwrap().get(endpoint_id).and_then(|q| q.front().cloned())
@@ -500,7 +512,7 @@ impl Node {
 
         let mut channels = Vec::new();
         let mut tried: Vec<(EndpointAddr, &'static str, bool, String)> = Vec::new();
-        let mut plans = self.plan_steps(&given);
+        let mut plans = self.plan_steps(&given, true);
         let has = |plans: &Vec<Plan>, n: &str| plans.iter().any(|p| p.name() == n);
         if !has(&plans, "bonjour") {
             let others = self.lan.snapshot();

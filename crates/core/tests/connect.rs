@@ -195,3 +195,56 @@ async fn the_probe_always_lists_bonjour_and_lan_with_the_reason_when_there_is_no
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_ping_tells_reaching_a_peer_from_finishing_the_transfer() {
+    let dir = tempdir().unwrap();
+    let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
+    offline(&ja);
+    offline(&jb);
+    for i in 0..300 {
+        jb.capture_text(&format!("entry {i}")).unwrap();
+    }
+    let (a, b) = (Node::spawn(ja).await.unwrap(), Node::spawn(jb).await.unwrap());
+
+    // the reach signal fires when the peer answers the handshake, before the transfer is over
+    let reached = std::sync::Arc::new(tokio::sync::Notify::new());
+    let report = a.sync_events_with_reach(&b.addr(), Some(reached.clone())).await.unwrap();
+    assert!(report.received >= 300);
+    tokio::time::timeout(std::time::Duration::from_millis(100), reached.notified()).await.expect("the peer answered, so the signal was given");
+
+    // a ping with a small reach budget still succeeds: it only has to reach the peer in that time
+    let ping = a.ping_peer(&b.endpoint_id().to_string(), None, std::time::Duration::from_secs(10)).await;
+    assert!(ping.ok, "{ping:?}");
+    assert!(ping.rtt_ms.unwrap() < 10_000);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_dead_peer_fails_with_the_number_of_ways_tried_and_then_is_dialled_the_light_way() {
+    let dir = tempdir().unwrap();
+    let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
+    offline(&ja);
+    offline(&jb);
+    let (a, b) = (Node::spawn(ja).await.unwrap(), Node::spawn(jb).await.unwrap());
+    let b_id = b.endpoint_id().to_string();
+    a.sync_events_with(&b.addr()).await.unwrap(); // stores an address and a cached good one
+    b.shutdown().await;
+
+    let ping = a.ping_peer(&b_id, None, std::time::Duration::from_secs(12)).await;
+    assert!(!ping.ok);
+    let err = ping.error.clone().unwrap();
+    assert!(err.contains("way(s) of reaching it tried") || err.contains("unreachable"), "{err}");
+    let first = a.last_connect(&b_id).unwrap();
+    assert!(first.attempts.len() >= 3, "the full ladder the first times: {first:#?}");
+
+    let _ = a.ping_peer(&b_id, None, std::time::Duration::from_secs(12)).await;
+    let _ = a.ping_peer(&b_id, None, std::time::Duration::from_secs(12)).await;
+    let later = a.last_connect(&b_id).unwrap();
+    assert!(later.attempts.len() < first.attempts.len(), "after repeated failures a peer costs fewer dials: {} -> {}", first.attempts.len(), later.attempts.len());
+    assert!(later.attempts.iter().any(|x| x.channel == "auto"));
+    a.shutdown().await;
+}

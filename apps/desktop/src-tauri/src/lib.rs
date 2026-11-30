@@ -88,7 +88,7 @@ pub struct PingTask(std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>
 
 /// One round: ping every known peer, log the reachable count.
 async fn ping_once(n: &Node) {
-    match n.ping_peers(std::time::Duration::from_secs(4)).await {
+    match n.ping_peers(memorious_core::node::REACH_BUDGET).await {
         Ok(pings) => {
             let ok = pings.iter().filter(|p| p.ok).count();
             log::info!("peer ping: {ok}/{} reachable", pings.len());
@@ -648,7 +648,7 @@ async fn ping_peers<R: tauri::Runtime>(
     }
     let n = node(&app, &state).await.map_err(estr)?;
     let pings = n
-        .ping_peers(std::time::Duration::from_secs(4))
+        .ping_peers(memorious_core::node::REACH_BUDGET)
         .await
         .map_err(estr)?;
     Ok(serde_json::json!({ "pings": pings }))
