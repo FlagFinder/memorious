@@ -803,3 +803,14 @@
 - The ladder dials less: the relay-only channel is for the debug probe only (iroh already races relay and direct paths inside one dial), the cache tries 2
   addresses, channels start 1.2 s apart, and a peer that failed twice in a row is dialled with just `given`, `bonjour` and `auto` until one works. (The
   extra dials of the first ladder were making the relay rate-limit.)
+
+## 2026-11-30 — ephemeral shared state (`ephemeral.rs`)
+
+- **Decision (Josh):** what you are looking at on the canvas (the window, the zoom, the layer filters, the earlier periods) should follow you from one
+  device to the next without being history. It is a third kind of data beside the log and per-device settings: a handful of named keys, each one
+  small JSON value, newest write wins (time, then device id), carried between peers on a **second stream** of an ordinary sync connection, after the
+  event sync and only to peers that are let in. Nothing is appended to the log, exported or archived; a key untouched for 30 days is forgotten.
+  Limits: 8 KB a value, 64 keys. Older builds never open the second stream and are unaffected (`eph: true` in the handshake says who can).
+- The canvas uses the key `canvas.view`: the world point at the window's centre plus the zoom (so a phone and an iPad show the same place at the same
+  scale), the layer toggles, dimming, hide-this-period, and the earlier periods (months on the web, a date range on iOS; each takes what it understands).
+  A device publishes when its user changes something, and takes up a newer one only when it is not in the middle of being used.

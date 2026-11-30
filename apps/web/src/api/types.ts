@@ -163,6 +163,17 @@ export interface SyncHealth {
   peers_behind?: number
 }
 
+/** Ephemeral shared state: one JSON value per key, kept in step across peers, newest write wins, never in the event log. */
+export interface EphItem {
+  key: string
+  /** The device that wrote it. */
+  device: string
+  at_ms: number
+  value: unknown
+  /** Written by this device (so there is nothing to adopt). */
+  mine: boolean
+}
+
 export interface NetConfig {
   /** default = Memorious's relay first, then n0's; n0 = n0's only; custom = relay_urls; disabled = direct only. */
   relay_mode: 'default' | 'n0' | 'custom' | 'disabled' | string
@@ -397,6 +408,11 @@ export interface JournalApi {
   rejectKnock(endpointId: string): Promise<void>
   /** Forget a peer entirely; if it syncs with us again it is a first knock. */
   removePeer(endpointId: string): Promise<void>
+  /** Ephemeral shared state (canvas view, ...): read and write a key. Hosts that keep it. */
+  ephemeral?: {
+    get(key: string): Promise<EphItem | null>
+    put(key: string, value: unknown): Promise<EphItem>
+  }
   /** Debug network: try every way of reaching a peer, one at a time, and say what each found and did. Slow when nothing answers. */
   probePeer?(endpointId: string): Promise<{ text: string }>
   /** Move every device that is let in to a new door secret and endpoint key; whoever is not let in loses the network. Hosts that support it. */

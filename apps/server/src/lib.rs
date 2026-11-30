@@ -238,6 +238,8 @@ pub fn app(state: RouterState, web_dist: Option<PathBuf>) -> Router {
         .route("/peers/remove", post(remove_peer))
         .route("/peers/probe", post(probe_peer))
         .route("/network", get(network_info))
+        .route("/ephemeral", get(eph_all))
+        .route("/ephemeral/{key}", get(eph_get).put(eph_put))
         .route("/network/rotate", post(rotate_network))
         .route("/knocks/accept", post(accept_knock))
         .route("/knocks/reject", post(reject_knock))
@@ -426,11 +428,15 @@ struct CaptureText {
 /// New local data: push it to peers about five seconds after the last write (a burst of strokes or captures becomes one
 /// push), instead of leaving it for the next scheduled ping. The Peers page shows the pending push.
 pub(crate) fn nudge_sync(state: &SharedState) {
-    const DELAY: std::time::Duration = std::time::Duration::from_secs(5);
-    let gen = state.node.nudge_begin(DELAY);
+    nudge_sync_after(state, std::time::Duration::from_secs(5));
+}
+
+/// [`nudge_sync`] with its own delay (ephemeral state is pushed sooner than captures).
+pub(crate) fn nudge_sync_after(state: &SharedState, delay: std::time::Duration) {
+    let gen = state.node.nudge_begin(delay);
     let st = state.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(DELAY).await;
+        tokio::time::sleep(delay).await;
         if st.node.nudge_take(gen) {
             let _ = st.node.sync_saved_peers().await;
         }
@@ -884,6 +890,43 @@ async fn probe_peer(State(state): State<SharedState>, Json(body): Json<EndpointB
     match state.node.probe_peer(&body.endpoint_id).await {
         Ok(report) => Json(json!({ "text": report.to_text(), "report": report })).into_response(),
         Err(e) => internal(e),
+    }
+}
+
+// ---- ephemeral shared state (ephemeral.rs): kept in step across peers, never in the event log ----
+
+fn eph_json(i: &memorious_core::ephemeral::EphItem, me: &str) -> serde_json::Value {
+    json!({ "key": i.key, "device": i.device, "at_ms": i.at_ms, "value": i.value, "mine": i.device == me })
+}
+
+/// `GET /api/ephemeral` — every live key.
+async fn eph_all(State(state): State<SharedState>) -> Response {
+    let me = state.journal().device_id().to_string();
+    match state.journal().eph_all() {
+        Ok(items) => Json(json!({ "items": items.iter().map(|i| eph_json(i, &me)).collect::<Vec<_>>() })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /api/ephemeral/{key}` — one key: `{key, device, at_ms, value, mine}`, or `{item: null}`.
+async fn eph_get(State(state): State<SharedState>, axum::extract::Path(key): axum::extract::Path<String>) -> Response {
+    let me = state.journal().device_id().to_string();
+    match state.journal().eph_get(&key) {
+        Ok(Some(i)) => Json(json!({ "item": eph_json(&i, &me) })).into_response(),
+        Ok(None) => Json(json!({ "item": null })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `PUT /api/ephemeral/{key}` with a JSON value — writes it here and pushes it to the other peers a moment later.
+async fn eph_put(State(state): State<SharedState>, axum::extract::Path(key): axum::extract::Path<String>, Json(value): Json<serde_json::Value>) -> Response {
+    let me = state.journal().device_id().to_string();
+    match state.journal().eph_set(&key, value) {
+        Ok(i) => {
+            nudge_sync_after(&state, std::time::Duration::from_secs(2));
+            Json(json!({ "item": eph_json(&i, &me) })).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_REQUEST, &format!("{e:#}")),
     }
 }
 

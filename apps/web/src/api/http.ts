@@ -155,6 +155,20 @@ export const httpApi: JournalApi = {
   async rejectKnock(endpointId: string) {
     await json('/api/knocks/reject', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint_id: endpointId }) })
   },
+  ephemeral: {
+    async get(key: string) {
+      const r = await json<{ item: import('./types').EphItem | null }>(`/api/ephemeral/${encodeURIComponent(key)}`)
+      return r.item
+    },
+    async put(key: string, value: unknown) {
+      const r = await json<{ item: import('./types').EphItem }>(`/api/ephemeral/${encodeURIComponent(key)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(value),
+      })
+      return r.item
+    },
+  },
   async probePeer(endpointId: string) {
     return json<{ text: string }>('/api/peers/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint_id: endpointId }) })
   },
