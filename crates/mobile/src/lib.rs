@@ -375,6 +375,11 @@ impl MobileJournal {
         self.node.reject_knock(&endpoint_id)?;
         Ok(())
     }
+    /// Try every way of reaching a peer, one at a time, and report what each found and did, as plain text (Debug network). Blocking, up
+    /// to ~40 s when nothing answers: call off the main thread.
+    pub fn probe_peer_text(&self, endpoint_id: String) -> Result<String> {
+        Ok(rt().block_on(self.node.probe_peer(&endpoint_id))?.to_text())
+    }
     /// Rotate the network (see `Node::rotate_network`); returns how many devices stay. Blocking: call off the main thread.
     pub fn rotate_network(&self) -> Result<u32> {
         Ok(rt().block_on(self.node.rotate_network())? as u32)

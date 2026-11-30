@@ -78,6 +78,8 @@ export interface PeerBuild {
 /** A known sync peer, as fresh as our last contact with it. */
 export interface PeerInfo {
   endpoint_id: string
+  /** How this device's last dial of the peer went, channel by channel (given, recent, known, lan, dns, relay, auto). */
+  connect?: { at_ms: number; winner: string | null; total_ms: number; attempts: { channel: string; target: string; at_ms: number; took_ms: number; ok: boolean; outcome: string }[] } | null
   /** The network name this peer reported at last contact; differs from ours until it has caught up with a rotation. */
   network?: string | null
   device_id?: string | null
@@ -392,6 +394,8 @@ export interface JournalApi {
   rejectKnock(endpointId: string): Promise<void>
   /** Forget a peer entirely; if it syncs with us again it is a first knock. */
   removePeer(endpointId: string): Promise<void>
+  /** Debug network: try every way of reaching a peer, one at a time, and say what each found and did. Slow when nothing answers. */
+  probePeer?(endpointId: string): Promise<{ text: string }>
   /** Move every device that is let in to a new door secret and endpoint key; whoever is not let in loses the network. Hosts that support it. */
   rotateNetwork?(): Promise<{ members: number }>
   networkInfo?(): Promise<{ name: string; members: number; rotated_at_ms: number | null; listed: number; waiting: string[] }>

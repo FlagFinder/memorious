@@ -1101,6 +1101,7 @@ export function StatusView() {
         )}
       </section>
       <PeerCards
+        onProbe={api.probePeer ? (id) => api.probePeer!(id).then((r) => r.text) : undefined}
         status={status}
         history={history}
         now={now}
@@ -1118,7 +1119,7 @@ export function StatusView() {
             <button
               className="ghost danger"
               onClick={() => {
-                if (window.confirm(`Remove ${p.device_id ? names[p.device_id] ?? shortId(p.device_id) : shortId(p.endpoint_id)}? Everyone else switches to a new secret it is not given.`)) {
+                if (window.confirm(`Remove ${p.device_id ? names[p.device_id] ?? shortId(p.device_id) : shortId(p.endpoint_id)}? It can knock again later; rotate the network to shut a device out for good.`)) {
                   void api.removePeer(p.endpoint_id).then(refresh)
                 }
               }}

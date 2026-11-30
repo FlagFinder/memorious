@@ -216,10 +216,12 @@ export interface PeerCardsProps {
   renderTools: (peer: PeerInfo) => ReactNode
   buildText: (peer: PeerInfo) => string | null
   onPing: () => void
+  /** Debug network: try every way of reaching a peer and return the verbose report as text. */
+  onProbe?: (endpointId: string) => Promise<string>
   pinging: boolean
 }
 
-export function PeerCards({ status, history, now, nameOf, renderTools, buildText, onPing, pinging }: PeerCardsProps) {
+export function PeerCards({ status, history, now, nameOf, renderTools, buildText, onPing, onProbe, pinging }: PeerCardsProps) {
   const [open, setOpen] = useState<Set<string>>(new Set())
   const peers = status.peers ?? []
   const hist = new Map((history ?? []).map((h) => [h.endpoint_id, h]))
@@ -325,6 +327,7 @@ export function PeerCards({ status, history, now, nameOf, renderTools, buildText
                         )}
                         <li><b>Found by</b><span>{p.discovery === 'ticket' ? 'pairing ticket' : p.discovery === 'inbound' ? 'it found us' : 'unknown'}</span></li>
                       </ul>
+                      <NetworkDebug peer={p} onProbe={onProbe} />
                       <dl className="pc-kv" style={{ marginTop: 10 }}>
                         <dt>Next sync</dt>
                         <dd>{p.syncing ? 'in progress' : sc?.next_ms ? `${dueText.replace('sends ', '')}${sc.interval_ms ? ` (every ${Math.round(sc.interval_ms / 60_000)} min)` : ''}` : 'not scheduled on this device'}</dd>
@@ -347,6 +350,45 @@ export function PeerCards({ status, history, now, nameOf, renderTools, buildText
           </article>
         )
       })}
+    </div>
+  )
+}
+
+/** The last real dial of a peer, channel by channel, and a button that tries every channel one at a time and says what each found. */
+function NetworkDebug({ peer, onProbe }: { peer: PeerInfo; onProbe?: (endpointId: string) => Promise<string> }) {
+  const [text, setText] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const c = peer.connect
+  return (
+    <div className="pc-debug" style={{ marginTop: 10 }}>
+      {c && (
+        <ul className="pc-methods">
+          <li>
+            <b>Last dial</b>
+            <span>{c.winner ? `connected via ${c.winner}` : 'no channel connected'} in {c.total_ms} ms</span>
+          </li>
+          {c.attempts.filter((a) => a.ok || a.outcome.startsWith('failed') || a.outcome.startsWith('skipped')).map((a) => (
+            <li key={a.channel + a.target}>
+              <b>{a.ok ? '✓' : '✗'} {a.channel}</b>
+              <span>{a.target} — {a.outcome} ({a.took_ms} ms)</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {onProbe && (
+        <button
+          className="ghost"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true)
+            setText(null)
+            onProbe(peer.endpoint_id).then(setText).catch((e) => setText(String(e))).finally(() => setBusy(false))
+          }}
+        >
+          {busy ? 'trying every channel…' : 'debug network'}
+        </button>
+      )}
+      {text && <pre className="pc-debug-out" style={{ whiteSpace: 'pre-wrap', fontSize: 12, marginTop: 8, overflowX: 'auto' }}>{text}</pre>}
     </div>
   )
 }
