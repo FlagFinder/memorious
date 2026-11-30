@@ -1363,6 +1363,13 @@ h2 {
 .pc-name b { font-size: 17px; }
 .pc-chip { display: inline-flex; align-items: center; min-height: 24px; padding: 0 9px; border-radius: 99px; font-size: 12.5px; font-weight: 650; background: var(--pc-s2); border: 1px solid var(--pc-line); }
 .pc-chip.req { border-color: var(--pc-accent); }
+.pc-net { font-family: ui-monospace, Menlo, monospace; letter-spacing: .04em; }
+.pc-net.stale { border-color: #d97706; color: #b45309; }
+.net-card { background: var(--pc-bg); border: 1px solid var(--pc-line); border-radius: 14px; padding: 14px 16px; margin: 12px 0; display: grid; gap: 12px; }
+.net-card .net-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.net-card .net-name { font-family: ui-monospace, Menlo, monospace; font-size: 20px; font-weight: 700; letter-spacing: .06em; }
+.net-card .net-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.net-card .net-row input { flex: 1 1 220px; min-width: 0; }
 .pc-lp { text-align: right; }
 .pc-lp small { display: block; font-size: 11.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--pc-mute); font-weight: 700; }
 .pc-lp b { display: block; font-size: 22px; line-height: 1.15; }

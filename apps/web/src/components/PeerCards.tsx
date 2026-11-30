@@ -263,6 +263,14 @@ export function PeerCards({ status, history, now, nameOf, renderTools, buildText
               <span className="pc-name">
                 <b>{name}</b>
                 <span className={`pc-chip${p.required !== false ? ' req' : ''}`}>{p.required !== false ? 'Required' : 'Optional'}</span>
+                {p.network && (
+                  <span
+                    className={`pc-chip pc-net${status.network && p.network !== status.network ? ' stale' : ''}`}
+                    title={status.network && p.network !== status.network ? `still on network ${p.network}; this device is on ${status.network}` : 'same network as this device'}
+                  >
+                    {p.network}
+                  </span>
+                )}
               </span>
               <span className="pc-lp">
                 <small>Last ping</small>

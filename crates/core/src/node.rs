@@ -317,6 +317,9 @@ enum Msg {
         /// move yet can tell this is the same device. Optional for wire compat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handover: Option<crate::rotation::Handover>,
+        /// The sender's network name (see `Journal::network_name`). Optional for wire compat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
     },
     HelloAck {
         heads: Heads,
@@ -328,6 +331,8 @@ enum Msg {
         receive: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alive: Option<crate::alive::Slots>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
     },
     Event(Event),
     EndEvents,
@@ -472,6 +477,8 @@ pub struct PeerInfo {
     /// Events the peer itself reported holding at its last handshake (its own word), as opposed to `events_held`, which also counts
     /// what we sent in that exchange. The gap is "sent, awaiting confirmation".
     pub events_confirmed: Option<u64>,
+    /// The network name the peer reported at last contact; differs from ours until it has caught up with a rotation.
+    pub network: Option<String>,
 }
 
 /// Private, loopback, or link-local — "same network" for the status UI.
@@ -1571,13 +1578,19 @@ impl Node {
                 receive: self.journal.is_write_only()?.then_some(false),
                 alive: self.journal.alive_self().ok(),
                 handover: self.journal.handover_for(self.ep().id().as_bytes()),
+                network: Some(self.journal.network_name()),
             },
         )
         .await?;
 
         let first = read_msg(&mut recv).await;
         let (peer_heads, peer_device, peer_media, peer_receive, peer_alive) = match first {
-            Ok(Some(Msg::HelloAck { heads, device, media, receive, alive, .. })) => (heads, device, media, receive, alive),
+            Ok(Some(Msg::HelloAck { heads, device, media, receive, alive, network, .. })) => {
+                if let Some(n) = &network {
+                    let _ = self.journal.store.meta_set(&format!("peer_network:{}", addr.id), n.as_bytes());
+                }
+                (heads, device, media, receive, alive)
+            }
             other => {
                 // the close code may land a moment after the stream ends
                 let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
@@ -1793,6 +1806,7 @@ impl Node {
             };
             let attempt = self.sync_state.attempts.lock().unwrap().get(&endpoint_id).cloned().unwrap_or_default();
             let events_confirmed = holdings.confirmed.as_ref().map(|h| h.values().sum());
+            let network = meta_str("peer_network:");
             let label = meta_str("peer_label:").or_else(|| {
                 introduced_device.get(&endpoint_id).and_then(|d| self.journal.device_names().ok().and_then(|n| n.get(d).cloned()))
             });
@@ -1815,6 +1829,7 @@ impl Node {
                 state: if last_ok_ms > 0 { "joined" } else { "pending" }.into(),
                 label,
                 events_confirmed,
+                network,
             });
         }
         out.sort_by_key(|p| std::cmp::Reverse(p.last_ok_ms));
@@ -1851,6 +1866,7 @@ impl Node {
             "write_only": journal.is_write_only()?,
             "knocks": journal.knocks(unix_now_ms())?,
             "knock_code": crate::trust::knock_code(&self.ep().id().to_string()),
+            "network": journal.network_name(),
             "retention": journal.retention_policy()?,
             "entries": timeline.entries,
             "trash": journal.trash()?.len(),
@@ -2356,7 +2372,10 @@ impl ProtocolHandler for SyncProto {
 
         let (heads, initiator_addr, initiator_device, initiator_media, initiator_receive, initiator_alive) =
             match read_msg(&mut recv).await.map_err(acc)? {
-                Some(Msg::Hello { auth, heads, addr, device, media, receive, alive, handover, .. }) => {
+                Some(Msg::Hello { auth, heads, addr, device, media, receive, alive, handover, network, .. }) => {
+                    if let Some(n) = &network {
+                        let _ = self.journal.store.meta_set(&format!("peer_network:{}", connection.remote_id()), n.as_bytes());
+                    }
                     if !self.journal.door_admits(&connection.remote_id().to_string(), &auth, auth_token) {
                         connection.close(VarInt::from(CLOSE_BAD_AUTH), b"bad auth");
                         return Err(AcceptError::from_err(std::io::Error::other(
@@ -2395,6 +2414,7 @@ impl ProtocolHandler for SyncProto {
                 media: my_media,
                 receive: self.journal.is_write_only().map_err(acc)?.then_some(false),
                 alive: { let _ = self.journal.touch_alive(unix_now_ms()); self.journal.alive_self().ok() },
+                network: Some(self.journal.network_name()),
             },
         )
         .await
