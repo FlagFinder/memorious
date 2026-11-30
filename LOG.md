@@ -771,3 +771,6 @@
   log (`Journal::network_info`: listed endpoints whose device has not published a newer one yet).
 - A device that moved proves it to members that have not heard yet with a `handover` in its hello, signed by the key it left
   (`Journal::accept_handover`). Invites now carry the current door secret next to the journal secret.
+
+- **Network name:** a short `XXXX-XXXX` name derived one way from the current door secret (`Journal::network_name`), so it changes on every rotation.
+  Devices exchange it in the handshake and each peer card shows the name that peer reported: a peer still on the old name has not caught up.

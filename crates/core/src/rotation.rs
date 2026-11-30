@@ -36,6 +36,14 @@ impl Journal {
         self.store.meta_get(DOOR).ok().flatten().and_then(|b| b.try_into().ok()).unwrap_or_else(|| self.secret())
     }
 
+    /// A short name for the network as it stands now (`XXXX-XXXX`), derived one way from the door secret. It changes with every rotation,
+    /// so comparing it across devices shows who has moved and who has not.
+    pub fn network_name(&self) -> String {
+        let h = blake3::derive_key("memorious network name v1", &self.door());
+        let s = data_encoding::BASE32_NOPAD.encode(&h[..5]);
+        format!("{}-{}", &s[..4], &s[4..8])
+    }
+
     /// Adopt a door secret handed over out of band (an invite from a rotated network).
     pub fn set_door(&self, door: [u8; SECRET_LEN]) -> Result<()> {
         self.store.meta_set(DOOR, &door)
@@ -171,7 +179,7 @@ impl Journal {
                 waiting.push(old.clone());
             }
         }
-        Ok(NetworkInfo { members: self.rotation_members()?.len(), rotated_at_ms: rotation.map(|e| e.recorded_at), listed: listed.len(), waiting })
+        Ok(NetworkInfo { name: self.network_name(), members: self.rotation_members()?.len(), rotated_at_ms: rotation.map(|e| e.recorded_at), listed: listed.len(), waiting })
     }
 
     /// A signed word from this device's previous endpoint key that `new_endpoint` is the same device, if it has just moved.
@@ -272,6 +280,8 @@ pub struct Handover {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NetworkInfo {
+    /// This device's network name (changes when the network is rotated).
+    pub name: String,
     /// Devices the log currently lets in, this one included.
     pub members: usize,
     /// When the latest rotation was written.

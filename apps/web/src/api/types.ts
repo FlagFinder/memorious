@@ -78,6 +78,8 @@ export interface PeerBuild {
 /** A known sync peer, as fresh as our last contact with it. */
 export interface PeerInfo {
   endpoint_id: string
+  /** The network name this peer reported at last contact; differs from ours until it has caught up with a rotation. */
+  network?: string | null
   device_id?: string | null
   last_ok_ms: number
   /** How it was discovered: "ticket" (pairing ticket) or "inbound" (it found us). */
@@ -192,6 +194,8 @@ export interface Status {
   knocks?: Knock[]
   /** This device's own code (what a device waiting to join shows), derived from its endpoint id. */
   knock_code?: string
+  /** This device's network name; changes when the network is rotated. */
+  network?: string
   entries: number
   trash: number
   heads: Record<string, number>
@@ -390,7 +394,7 @@ export interface JournalApi {
   removePeer(endpointId: string): Promise<void>
   /** Move every device that is let in to a new door secret and endpoint key; whoever is not let in loses the network. Hosts that support it. */
   rotateNetwork?(): Promise<{ members: number }>
-  networkInfo?(): Promise<{ members: number; rotated_at_ms: number | null; listed: number; waiting: string[] }>
+  networkInfo?(): Promise<{ name: string; members: number; rotated_at_ms: number | null; listed: number; waiting: string[] }>
   /** Per-peer alive/contact history for the Peers page (hosts that keep it). */
   peersHistory?(): Promise<PeersHistory>
   /** Originate a master-password change on this device: re-wraps existing

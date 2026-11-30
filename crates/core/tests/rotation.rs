@@ -17,6 +17,8 @@ async fn rotation_moves_the_listed_devices_to_new_endpoints_and_shuts_out_the_re
     let (a_old, b_old, c_old) = (a.endpoint_id(), b.endpoint_id(), c.endpoint_id());
     let (b_addr, c_addr) = (b.addr(), c.addr());
     let old_door = a.journal().door();
+    let old_name = a.journal().network_name();
+    assert_eq!(old_name, b.journal().network_name(), "one network, one name");
 
     // A, B, C are the network; D is the one being shut out. Everyone has synced with A.
     for n in [&b, &c, &d] {
@@ -27,17 +29,23 @@ async fn rotation_moves_the_listed_devices_to_new_endpoints_and_shuts_out_the_re
     assert_eq!(a.rotate_network_with(&stay).await.unwrap(), 3);
     assert_ne!(a.endpoint_id(), a_old, "A moved to a new endpoint key");
     assert_ne!(a.journal().door(), old_door, "and a new door secret");
+    assert_ne!(a.journal().network_name(), old_name, "the network's name changes with it");
     assert_eq!(a.journal().secret(), b.journal().secret(), "the journal secret (key salt) is untouched");
     assert_eq!(a.journal().network_info().unwrap().waiting.len(), 2, "B and C have not heard yet");
 
     // A dials B at its old endpoint (B is offline-ish: it has not moved), delivering the rotation. B moves.
     a.sync_events_with(&b_addr).await.unwrap();
+    let seen_b = a.peers().await.unwrap().into_iter().find(|p| p.endpoint_id == b_old.to_string()).unwrap();
+    assert_eq!(seen_b.network.as_deref(), Some(old_name.as_str()), "A sees B still on the old network until it moves");
     assert!(b.finish_rotation().await.unwrap());
+    assert_eq!(b.journal().network_name(), a.journal().network_name());
     assert_ne!(b.endpoint_id(), b_old);
     assert_eq!(b.journal().door(), a.journal().door());
 
     // B reaches A at its new endpoint and says where it is now.
     b.sync_events_with(&a.addr()).await.unwrap();
+    let seen_a = b.peers().await.unwrap().into_iter().find(|p| p.endpoint_id == a.endpoint_id().to_string()).unwrap();
+    assert_eq!(seen_a.network, Some(a.journal().network_name()), "B sees A on the same new network");
     assert_eq!(a.journal().network_info().unwrap().waiting, vec![c_old.to_string()], "only C is still to move");
 
     // D holds only the old secret and old addresses: A and B turn it away, and the rotation event is sealed against it.

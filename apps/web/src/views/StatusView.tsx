@@ -1054,19 +1054,52 @@ export function StatusView() {
       )}
 
       <KnockList knocks={status.knocks ?? []} onChanged={refresh} />
-      {api.rotateNetwork && (
-        <p>
-          <button
-            onClick={() => {
-              if (window.confirm('Rotate the network? Every device that is let in moves to a new secret and new address. Devices that are offline keep being tried at their old address until they come back. Anyone not let in loses the network.')) {
-                void api.rotateNetwork!().then(refresh)
-              }
-            }}
-          >
-            rotate network
-          </button>
-        </p>
-      )}
+      <section className="net-card">
+        <div className="net-head">
+          <h3 style={{ margin: 0 }}>network</h3>
+          {status.network && <span className="net-name" title="Changes when the network is rotated. Every peer should show the same name.">{status.network}</span>}
+        </div>
+        {status.ticket && (
+          <div className="net-row">
+            <button
+              className="ghost"
+              onClick={() => {
+                navigator.clipboard.writeText(status.ticket!)
+                setCopied(true)
+              }}
+            >
+              {copied ? 'ticket copied' : 'copy invite ticket'}
+            </button>
+          </div>
+        )}
+        {api.syncNow && (
+          <div className="net-row">
+            <input
+              placeholder="peer ticket (blank = last used)"
+              value={ticketIn}
+              onChange={(e) => setTicketIn(e.target.value)}
+            />
+            <button className="ghost" disabled={busy} onClick={syncNow}>
+              {busy ? 'connecting…' : 'connect'}
+            </button>
+          </div>
+        )}
+        {syncMsg && <p className="hint" style={{ margin: 0 }}>{syncMsg}</p>}
+        {api.rotateNetwork && (
+          <div className="net-row">
+            <button
+              className="ghost"
+              onClick={() => {
+                if (window.confirm('Rotate the network? Every device that is let in moves to a new secret and new address. Devices that are offline keep being tried at their old address until they come back. Anyone not let in loses the network.')) {
+                  void api.rotateNetwork!().then(refresh)
+                }
+              }}
+            >
+              rotate network
+            </button>
+          </div>
+        )}
+      </section>
       <PeerCards
         status={status}
         history={history}
@@ -1200,22 +1233,6 @@ export function StatusView() {
         <dd>
           <MasterPasswordRow />
         </dd>
-        {status.ticket && (
-          <>
-            <dt>pair a device</dt>
-            <dd>
-              <button
-                className="ghost"
-                onClick={() => {
-                  navigator.clipboard.writeText(status.ticket!)
-                  setCopied(true)
-                }}
-              >
-                {copied ? 'ticket copied' : 'copy pairing ticket'}
-              </button>
-            </dd>
-          </>
-        )}
         {api.getRetention && (
           <>
             <dt>history</dt>
@@ -1229,22 +1246,6 @@ export function StatusView() {
             <dt>isolation</dt>
             <dd>
               <IsolationRow isolated={!!status.isolated} onChange={refresh} />
-            </dd>
-          </>
-        )}
-        {api.syncNow && (
-          <>
-            <dt>sync now</dt>
-            <dd className="sync-now">
-              <input
-                placeholder="peer ticket (blank = last used)"
-                value={ticketIn}
-                onChange={(e) => setTicketIn(e.target.value)}
-              />
-              <button className="ghost" disabled={busy} onClick={syncNow}>
-                {busy ? 'syncing…' : 'sync'}
-              </button>
-              {syncMsg && <p className="hint">{syncMsg}</p>}
             </dd>
           </>
         )}
