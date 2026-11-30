@@ -33,7 +33,7 @@ pub const MAX_KNOCKS: usize = 20;
 /// Every per-peer meta key this device keeps, by prefix; `remove_peer` clears them all.
 const PEER_KEYS: &[&str] = &[
     "peer_allowed:", "peer_last_ok:", "peer_device:", "peer_discovery:", "peer_heads:", "peer_media:", "peer_addr:", "peer_alive:",
-    "peer_optional:", "peer_confirmed:", "peer_network:", "peer_label:", "link_ok:", "link_bad:", "knock:",
+    "peer_optional:", "peer_confirmed:", "peer_network:", "addr_cache:", "peer_label:", "link_ok:", "link_bad:", "knock:",
 ];
 
 /// Someone at the door: an endpoint that presented the journal secret but is not (yet) allowed in.

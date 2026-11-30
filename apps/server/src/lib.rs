@@ -236,6 +236,7 @@ pub fn app(state: RouterState, web_dist: Option<PathBuf>) -> Router {
         .route("/peers/ping", post(ping_peers))
         .route("/peers/required", post(set_peer_required))
         .route("/peers/remove", post(remove_peer))
+        .route("/peers/probe", post(probe_peer))
         .route("/network", get(network_info))
         .route("/network/rotate", post(rotate_network))
         .route("/knocks/accept", post(accept_knock))
@@ -873,6 +874,15 @@ async fn accept_knock(State(state): State<SharedState>, Json(body): Json<Endpoin
 async fn reject_knock(State(state): State<SharedState>, Json(body): Json<EndpointBody>) -> Response {
     match state.node.reject_knock(&body.endpoint_id) {
         Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `POST /api/peers/probe {endpoint_id}` — try every way of reaching a peer, one at a time, and say what each found and did (Debug network).
+/// Takes up to ~40 s when nothing answers. `{report, text}`: the structured report and the same thing as plain text.
+async fn probe_peer(State(state): State<SharedState>, Json(body): Json<EndpointBody>) -> Response {
+    match state.node.probe_peer(&body.endpoint_id).await {
+        Ok(report) => Json(json!({ "text": report.to_text(), "report": report })).into_response(),
         Err(e) => internal(e),
     }
 }

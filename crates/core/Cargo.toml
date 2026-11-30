@@ -25,6 +25,7 @@ fastembed = { version = "7", optional = true }
 # Same version fastembed resolves; named here only to pick the CPU provider.
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false }
 anyhow = "1"
+futures-util = "0.3"
 argon2 = "0.5"
 curve25519-dalek = "5"
 ed25519-dalek = "3"
@@ -51,6 +52,7 @@ uuid = { version = "1", features = ["v7", "serde"] }
 zeroize = { version = "1", features = ["derive"] }
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 sha2 = "0.11.1"
+iroh-mdns-address-lookup = "0.6"
 
 [dev-dependencies]
 memorious-core = { path = ".", features = ["open-door"] }

@@ -29,6 +29,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncRead;
 use zeroize::Zeroize;
 
+mod connect;
+pub use connect::{CachedAddr, ChannelAttempt, ChannelProbe, ConnectReport, ProbeReport};
+
 use crate::event::{AudioKind, Event, MediaKind, Payload};
 use crate::journal::{Journal, MediaHeld, SECRET_LEN};
 use crate::store::Heads;
@@ -371,6 +374,14 @@ pub struct NetConfig {
     /// (DNS + pkarr records on the mainline DHT infrastructure). Off = peers
     /// are found only through tickets and last-known addresses.
     pub public_lookup: bool,
+    /// Announce this device on the local network and look for peers there (mDNS), so two devices on one LAN find each other
+    /// without a relay or the internet.
+    #[serde(default = "yes")]
+    pub local_discovery: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for NetConfig {
@@ -379,6 +390,7 @@ impl Default for NetConfig {
             relay_mode: "default".into(),
             relay_urls: Vec::new(),
             public_lookup: true,
+            local_discovery: true,
         }
     }
 }
@@ -479,6 +491,8 @@ pub struct PeerInfo {
     pub events_confirmed: Option<u64>,
     /// The network name the peer reported at last contact; differs from ours until it has caught up with a rotation.
     pub network: Option<String>,
+    /// How the last dial of this peer went, channel by channel (`connect.rs`); `None` until this device has dialled it since launch.
+    pub connect: Option<ConnectReport>,
 }
 
 /// Private, loopback, or link-local — "same network" for the status UI.
@@ -493,6 +507,18 @@ fn is_lan_ip(ip: &std::net::IpAddr) -> bool {
                     v4.is_private() || v4.is_loopback() || v4.is_link_local()
                 })
         }
+    }
+}
+
+/// On our own network: a private/loopback/link-local address, or a global IPv6 address in the same /64 as one of ours (same router,
+/// the common home setup where devices have public IPv6 addresses).
+fn is_lan_with(ip: &std::net::IpAddr, ours: &[std::net::IpAddr]) -> bool {
+    if is_lan_ip(ip) {
+        return true;
+    }
+    match ip {
+        std::net::IpAddr::V6(theirs) => ours.iter().any(|o| matches!(o, std::net::IpAddr::V6(mine) if mine.octets()[..8] == theirs.octets()[..8])),
+        _ => false,
     }
 }
 
@@ -562,6 +588,8 @@ fn auth_token(secret: &[u8; SECRET_LEN]) -> [u8; 32] {
 struct SyncState {
     attempts: Mutex<HashMap<String, Attempt>>,
     schedule: Mutex<Schedule>,
+    /// The last few real dials per peer, newest first (`connect.rs`).
+    reports: Mutex<HashMap<String, connect::ReportQueue>>,
 }
 
 #[derive(Default, Clone)]
@@ -614,6 +642,8 @@ pub struct Node {
     /// Swapped when this device rotates its endpoint key (`rotation.rs`); read it with [`Node::ep`].
     endpoint: std::sync::RwLock<Endpoint>,
     router: tokio::sync::Mutex<Router>,
+    /// The address-lookup services, kept so each connection channel can ask one alone (`connect.rs`).
+    resolvers: std::sync::RwLock<connect::Resolvers>,
     _fs_store: FsStore,
     /// One blob download at a time, and a pause after a hash the peer reset.
     fetch_gate: Arc<FetchGate>,
@@ -748,7 +778,7 @@ impl n0_future::Stream for BlobPlaintext {
 
 /// Bind an iroh endpoint with this device's key, shaped by the journal's per-device net config (presets::N0 minus whatever the owner
 /// turned off).
-async fn bind_endpoint(journal: &Journal, secret_key: SecretKey) -> Result<Endpoint> {
+async fn bind_endpoint(journal: &Journal, secret_key: SecretKey) -> Result<(Endpoint, connect::Resolvers)> {
     let cfg = journal.net_config();
     let relay_mode = match cfg.relay_mode.as_str() {
         "disabled" => iroh::RelayMode::Disabled,
@@ -768,7 +798,24 @@ async fn bind_endpoint(journal: &Journal, secret_key: SecretKey) -> Result<Endpo
             .address_lookup(PkarrResolver::n0_dns())
             .address_lookup(DnsAddressLookup::n0_dns());
     }
-    builder.bind().await.context("bind iroh endpoint")
+    let endpoint = builder.bind().await.context("bind iroh endpoint")?;
+    let mut resolvers = connect::Resolvers::default();
+    if cfg.public_lookup {
+        resolvers.dns = Some(Arc::new(iroh::address_lookup::DnsAddressLookup::n0_dns().build()));
+    }
+    if cfg.local_discovery {
+        // best effort: a host with no multicast (a container, a locked-down network) simply has no local discovery
+        match iroh_mdns_address_lookup::MdnsAddressLookup::builder().build(endpoint.id()) {
+            Ok(mdns) => {
+                if let Ok(services) = endpoint.address_lookup() {
+                    services.add(mdns.clone());
+                }
+                resolvers.mdns = Some(mdns);
+            }
+            Err(e) => tracing::debug!("local discovery unavailable: {e:#}"),
+        }
+    }
+    Ok((endpoint, resolvers))
 }
 
 fn start_router(
@@ -849,7 +896,7 @@ impl Node {
             }
         };
 
-        let endpoint = bind_endpoint(&journal, secret_key).await?;
+        let (endpoint, resolvers) = bind_endpoint(&journal, secret_key).await?;
 
         let fetch_gate = Arc::new(FetchGate::new());
         let embedder: crate::mcp_quic::SharedEmbedder = Arc::default();
@@ -884,6 +931,7 @@ impl Node {
             blobs,
             endpoint: std::sync::RwLock::new(endpoint.clone()),
             router: tokio::sync::Mutex::new(router),
+            resolvers: std::sync::RwLock::new(resolvers),
             _fs_store: fs_store,
             fetch_gate,
             embedder,
@@ -1145,12 +1193,13 @@ impl Node {
         }
         let old_seed = self.journal.store.meta_get("endpoint_secret")?;
         let new_key = SecretKey::generate();
-        let endpoint = bind_endpoint(&self.journal, new_key.clone()).await?;
+        let (endpoint, resolvers) = bind_endpoint(&self.journal, new_key.clone()).await?;
         let router = start_router(&endpoint, &self.journal, &self.blobs, &self.fetch_gate, &self.embedder);
         if let Some(old) = old_seed {
             self.journal.store.meta_set("endpoint_secret_prev", &old)?;
         }
         self.journal.store.meta_set("endpoint_secret", &new_key.to_bytes())?;
+        *self.resolvers.write().unwrap() = resolvers;
         let old_endpoint = std::mem::replace(&mut *self.endpoint.write().unwrap(), endpoint.clone());
         let old_router = std::mem::replace(&mut *self.router.lock().await, router);
         self.journal.store.meta_delete(crate::rotation::REBIND)?;
@@ -1558,6 +1607,7 @@ impl Node {
             }
         }
         if result.is_ok() {
+            self.note_good(addr).await;
             let _ = self.journal.apply_rotation();
             let _ = self.finish_rotation().await;
             let _ = self.journal.forget_superseded();
@@ -1574,12 +1624,7 @@ impl Node {
         if self.journal.is_isolated()? {
             anyhow::bail!("this peer is isolated: end isolation before syncing");
         }
-        let conn = tokio::time::timeout(SYNC_CONNECT_TIMEOUT, self.ep().connect(addr.clone(), SYNC_ALPN))
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("peer unreachable ({}s)", SYNC_CONNECT_TIMEOUT.as_secs())
-            })?
-            .context("connect to peer")?;
+        let conn = self.connect_ladder(addr, SYNC_ALPN).await?;
         let (mut send, mut recv) = conn.open_bi().await?;
 
         let my_addr = self.addr_with_relay().await;
@@ -1776,6 +1821,7 @@ impl Node {
             // Of the currently-active paths, prefer a direct one — iroh moves
             // data off the relay as soon as a direct path works, so an active
             // direct path means the relay (if also active) is only standby.
+            let our_ips: Vec<std::net::IpAddr> = self.ep().addr().ip_addrs().map(|a| a.ip()).collect();
             let conn = match endpoint_id.parse::<iroh::EndpointId>() {
                 Ok(id) => self.ep().remote_info(id).await.and_then(|info| {
                     let active: Vec<_> = info
@@ -1783,13 +1829,16 @@ impl Node {
                         .filter(|a| matches!(a.usage(), iroh::endpoint::TransportAddrUsage::Active))
                         .map(|a| a.addr().clone())
                         .collect();
-                    active
-                        .iter()
+                    // a LAN path first: with local discovery on, a peer can have several direct paths at once
+                    let mut direct: Vec<&iroh::TransportAddr> = active.iter().collect();
+                    direct.sort_by_key(|a| !matches!(a, iroh::TransportAddr::Ip(s) if is_lan_with(&s.ip(), &our_ips)));
+                    direct
+                        .into_iter()
                         .find_map(|a| match a {
                             iroh::TransportAddr::Ip(sock) => Some(PeerConn {
                                 transport: "direct".into(),
                                 detail: sock.to_string(),
-                                lan: is_lan_ip(&sock.ip()),
+                                lan: is_lan_with(&sock.ip(), &our_ips),
                                 proxied: false,
                             }),
                             _ => None,
@@ -1847,6 +1896,7 @@ impl Node {
                 label,
                 events_confirmed,
                 network,
+                connect: self.last_connect(&endpoint_id_for_required),
             });
         }
         out.sort_by_key(|p| std::cmp::Reverse(p.last_ok_ms));
@@ -2615,18 +2665,21 @@ mod tests {
             relay_mode: "custom".into(),
             relay_urls: vec!["not a url".into()],
             public_lookup: true,
+            local_discovery: true,
         };
         assert!(j.set_net_config(&bad).is_err());
         let empty_custom = NetConfig {
             relay_mode: "custom".into(),
             relay_urls: vec![],
             public_lookup: true,
+            local_discovery: true,
         };
         assert!(j.set_net_config(&empty_custom).is_err());
         let unknown_mode = NetConfig {
             relay_mode: "turbo".into(),
             relay_urls: vec![],
             public_lookup: true,
+            local_discovery: true,
         };
         assert!(j.set_net_config(&unknown_mode).is_err());
 
@@ -2634,6 +2687,7 @@ mod tests {
             relay_mode: "custom".into(),
             relay_urls: vec!["https://relay.example.com".into()],
             public_lookup: false,
+            local_discovery: false,
         };
         j.set_net_config(&good).unwrap();
         assert_eq!(j.net_config(), good);
@@ -2715,6 +2769,7 @@ mod tests {
                 relay_mode: "disabled".into(),
                 relay_urls: vec![],
                 public_lookup: false,
+                local_discovery: false,
             })
             .unwrap();
         Node::spawn_with_gc_interval(journal, Duration::from_secs(3600))

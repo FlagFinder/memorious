@@ -656,6 +656,7 @@ mod tests {
                 relay_mode: "disabled".into(),
                 relay_urls: vec![],
                 public_lookup: false,
+                local_discovery: false,
             })
             .unwrap();
         journal

@@ -774,3 +774,13 @@
 
 - **Network name:** a short `XXXX-XXXX` name derived one way from the current door secret (`Journal::network_name`), so it changes on every rotation.
   Devices exchange it in the handshake and each peer card shows the name that peer reported: a peer still on the old name has not caught up.
+
+## 2026-11-30 — how a peer is reached (connection ladder + Debug network)
+
+- Reaching a peer is an ordered ladder of channels, tried the same way every time (`node/connect.rs`): `given` (ticket or stored address), `recent`
+  (a per-peer cache of addresses that worked), `known` (address stored at the last handshake), `lan` (mDNS via `iroh-mdns-address-lookup`, direct
+  addresses only), `dns` (public n0 lookup), `relay` (the home relay alone), `auto` (id only, iroh decides). Channels start 0.9 s apart and the
+  first to connect wins; two channels resolving to one address are tried once. The total budget is the old 10 s.
+- Every dial leaves a per-peer report (which channels, what each did); a peer that synced has the address that actually carried it remembered.
+- `Node::probe_peer` / `POST /api/peers/probe` is the verbose version for a debug screen: each channel on its own, what it found and whether it
+  connected, plus what is on file and the last real dials. `NetConfig.local_discovery` (default on) turns mDNS off.

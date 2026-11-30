@@ -1,0 +1,70 @@
+//! How a peer reaches another: the channel ladder, the cache of addresses that worked, and the verbose probe for the debug screen.
+
+use memorious_core::node::{NetConfig, Node};
+use memorious_core::Journal;
+use tempfile::tempdir;
+
+fn offline(j: &Journal) {
+    j.set_net_config(&NetConfig { relay_mode: "disabled".into(), relay_urls: vec![], public_lookup: false, local_discovery: false }).unwrap();
+}
+
+#[tokio::test]
+async fn a_dial_records_which_channel_won_and_an_address_that_worked_is_remembered() {
+    let dir = tempdir().unwrap();
+    let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
+    offline(&ja);
+    offline(&jb);
+    let (a, b) = (Node::spawn(ja).await.unwrap(), Node::spawn(jb).await.unwrap());
+    let b_id = b.endpoint_id().to_string();
+
+    assert!(a.journal().addr_cache(&b_id).is_empty());
+    a.sync_events_with(&b.addr()).await.unwrap();
+
+    let report = a.last_connect(&b_id).expect("a dial leaves a report");
+    assert_eq!(report.winner.as_deref(), Some("given"), "the address handed in is the first channel tried");
+    assert!(report.attempts.iter().any(|x| x.channel == "auto"), "every channel is on the report, even those not needed");
+    assert!(report.attempts.iter().filter(|x| x.ok).count() == 1);
+
+    let cache = a.journal().addr_cache(&b_id);
+    assert_eq!(cache.len(), 1, "what worked is remembered");
+    assert_eq!(cache[0].channel, "given");
+
+    // next time the remembered address is a channel of its own, and the caller's address is not repeated under another name
+    a.sync_events_with(&b.addr()).await.unwrap();
+    let again = a.last_connect(&b_id).unwrap();
+    let names: Vec<&str> = again.attempts.iter().map(|x| x.channel.as_str()).collect();
+    assert_eq!(names.iter().filter(|n| **n == "given").count(), 1);
+    assert_eq!(a.journal().addr_cache(&b_id).len(), 1, "the same address is one entry, not two");
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_probe_names_what_each_channel_found_and_what_reached_the_peer() {
+    let dir = tempdir().unwrap();
+    let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
+    offline(&ja);
+    offline(&jb);
+    let (a, b) = (Node::spawn(ja).await.unwrap(), Node::spawn(jb).await.unwrap());
+    let b_id = b.endpoint_id().to_string();
+    a.sync_events_with(&b.addr()).await.unwrap();
+
+    let p = a.probe_peer(&b_id).await.unwrap();
+    assert!(p.channels.iter().any(|c| c.ok), "something reaches a live peer: {p:#?}");
+    assert!(p.summary.starts_with("Reachable by"), "{}", p.summary);
+    let lan = p.channels.iter().find(|c| c.channel == "lan");
+    assert!(lan.is_none(), "local discovery is off in this journal, so there is no lan channel");
+    let text = p.to_text();
+    assert!(text.contains("Channels, tried one at a time"));
+    assert!(text.contains("On file for the peer"));
+
+    // the peer goes away: no channel reaches it, and the report says so instead of hanging
+    b.shutdown().await;
+    let gone = a.probe_peer(&b_id).await.unwrap();
+    assert!(gone.channels.iter().all(|c| !c.ok));
+    assert!(gone.summary.starts_with("No channel reached"));
+    a.shutdown().await;
+}
