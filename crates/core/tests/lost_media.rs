@@ -12,7 +12,7 @@ use tempfile::tempdir;
 async fn lost_media_stops_counting_as_missing_and_syncs() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     a.capture_blob(MediaKind::Photo, b"first".to_vec()).await.unwrap();
 

@@ -92,7 +92,7 @@ fn with_no_required_peer_health_is_green() {
 async fn status_reports_which_peers_are_required() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     let jb = Journal::init_with_secret(&dir.path().join("b"), secret, "pw").unwrap();
     let b = Node::spawn(jb).await.unwrap();

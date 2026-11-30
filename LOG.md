@@ -756,3 +756,18 @@
 - Perf: `MonthLog.merge` (web) built a find-per-record over all ops (O(n²) per poll, worse now that nothing is folded); it uses
   one cid index per merge. Resolve no longer filters by a fold bound.
 
+
+## 2026-11-30 — network rotation
+
+- **Decision (Josh):** removing a device is not rotating the network. A removed device can knock again (it may be the owner's own device); there is
+  no ignore list, since a hostile device can mint a new endpoint key for every knock.
+- Rotation is its own act (`Node::rotate_network`, `POST /api/network/rotate`). One `network_rotate` infra event lists the endpoints that stay and
+  carries a fresh door secret sealed once per listed endpoint (`crypto::seal_to_endpoint`: X25519 against the endpoint's ed25519 key,
+  XChaCha20-Poly1305). Each listed device adopts the new door secret and moves to a new iroh endpoint key, so the old addresses stop
+  existing; anyone not listed holds neither, cannot read the box, and finds nobody. The journal secret (key salt) and so the database and media keys
+  are unchanged: re-keying those is a separate job.
+- A device that is offline keeps its old endpoint. Devices that have moved keep dialling it there, with the old door secret, until it comes back,
+  applies the event and moves too (no timeout: a device that never returns is removed by hand). Progress and network size are derived from the
+  log (`Journal::network_info`: listed endpoints whose device has not published a newer one yet).
+- A device that moved proves it to members that have not heard yet with a `handover` in its hello, signed by the key it left
+  (`Journal::accept_handover`). Invites now carry the current door secret next to the journal secret.

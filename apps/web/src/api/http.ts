@@ -155,6 +155,12 @@ export const httpApi: JournalApi = {
   async rejectKnock(endpointId: string) {
     await json('/api/knocks/reject', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint_id: endpointId }) })
   },
+  async rotateNetwork() {
+    return json('/api/network/rotate', { method: 'POST' })
+  },
+  async networkInfo() {
+    return json('/api/network')
+  },
   async removePeer(endpointId: string) {
     await json('/api/peers/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint_id: endpointId }) })
   },

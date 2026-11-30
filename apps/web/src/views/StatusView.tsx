@@ -1054,6 +1054,19 @@ export function StatusView() {
       )}
 
       <KnockList knocks={status.knocks ?? []} onChanged={refresh} />
+      {api.rotateNetwork && (
+        <p>
+          <button
+            onClick={() => {
+              if (window.confirm('Rotate the network? Every device that is let in moves to a new secret and new address. Devices that are offline keep being tried at their old address until they come back. Anyone not let in loses the network.')) {
+                void api.rotateNetwork!().then(refresh)
+              }
+            }}
+          >
+            rotate network
+          </button>
+        </p>
+      )}
       <PeerCards
         status={status}
         history={history}
@@ -1072,7 +1085,7 @@ export function StatusView() {
             <button
               className="ghost danger"
               onClick={() => {
-                if (window.confirm(`Remove ${p.device_id ? names[p.device_id] ?? shortId(p.device_id) : shortId(p.endpoint_id)}?`)) {
+                if (window.confirm(`Remove ${p.device_id ? names[p.device_id] ?? shortId(p.device_id) : shortId(p.endpoint_id)}? Everyone else switches to a new secret it is not given.`)) {
                   void api.removePeer(p.endpoint_id).then(refresh)
                 }
               }}

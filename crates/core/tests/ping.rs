@@ -16,7 +16,7 @@ const PING_TIMEOUT: Duration = Duration::from_secs(5);
 async fn ping_reports_reachable_then_unreachable() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
 
@@ -62,7 +62,7 @@ async fn ping_reports_reachable_then_unreachable() {
 async fn ping_blackholed_peer_returns_within_timeout() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
     let b_id = b.addr().id.to_string();
@@ -101,7 +101,7 @@ async fn ping_heals_a_behind_peer() {
     // events we lack converges the logs as a side effect.
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
     b.sync_with(&a.addr()).await.unwrap();

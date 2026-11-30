@@ -87,7 +87,7 @@ async fn a_peer_with_the_secret_gets_nothing_until_the_owner_accepts_and_removal
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
     ja.capture_text("from the door keeper").unwrap();
     ja.set_require_approval(true).unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
 
@@ -236,7 +236,7 @@ fn join_progress_none() -> bool { memorious_core::node::join_progress().is_none(
 async fn an_accept_or_a_removal_made_at_one_door_holds_at_all_of_them() {
     let dir = tempdir().unwrap();
     let ja = strict(&dir.path().join("a"));
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(strict_with(&dir.path().join("b"), secret)).await.unwrap();
     let c = Node::spawn(strict_with(&dir.path().join("c"), secret)).await.unwrap();

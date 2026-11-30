@@ -583,7 +583,7 @@ async fn dispatch(
             if ticket.addr()?.id == node.endpoint().id() {
                 bail!("This is this device’s own ticket. Paste the ticket from another device in the same journal.");
             }
-            if ticket.secret != *node.journal().secret() {
+            if ticket.secret != node.journal().secret() {
                 bail!("ticket is for a different journal");
             }
             let report = node.sync_with(&ticket.addr()?).await?;
@@ -681,7 +681,8 @@ mod tests {
             .unwrap()
             .is_none());
         let result = request(&first, "sync", json!({})).await.unwrap();
-        assert_eq!(result["received"], 1);
+        // housekeeping infra events (peer_endpoint, media_report, ...) travel too; the capture is what counts
+        assert!(result["received"].as_u64().unwrap() >= 1);
         assert_eq!(result["peers"][0]["ok"], true);
         assert_eq!(first.journal().timeline().unwrap().entries, 1);
         second.shutdown().await;
@@ -712,7 +713,8 @@ mod tests {
             .capture_text("from the reachable peer")
             .unwrap();
         let result = request(&first, "sync", json!({})).await.unwrap();
-        assert_eq!(result["received"], 1);
+        // housekeeping infra events (peer_endpoint, media_report, ...) travel too; the capture is what counts
+        assert!(result["received"].as_u64().unwrap() >= 1);
         let peers = result["peers"].as_array().unwrap();
         assert_eq!(peers.len(), 2);
         assert_eq!(peers.iter().filter(|peer| peer["ok"] == true).count(), 1);

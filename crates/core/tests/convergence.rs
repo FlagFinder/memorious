@@ -37,7 +37,7 @@ async fn two_peers_converge_including_media() {
 
     // Journal born on A; B joins with A's secret (as ticket redemption would).
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
 
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
@@ -104,7 +104,7 @@ async fn wrong_secret_is_rejected() {
 async fn interrupted_sync_converges_on_retry() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let _jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let _jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
 
     let a = Node::spawn(ja).await.unwrap();
     for i in 0..50 {
@@ -146,7 +146,7 @@ async fn sync_health_traffic_light() {
     }
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     a.journal().capture_text("solo entry").unwrap();
 
@@ -179,7 +179,7 @@ async fn sync_health_traffic_light() {
 async fn video_capture_round_trips() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
 
@@ -248,7 +248,7 @@ async fn pairing_defers_media_to_background_sync() {
 async fn peers_learn_device_ids_names_and_origin() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     ja.ensure_device_name("web").unwrap();
     jb.ensure_device_name("iPhone").unwrap();
     let a = Node::spawn(ja).await.unwrap();
@@ -301,7 +301,7 @@ async fn peers_learn_device_ids_names_and_origin() {
 async fn peer_joins_propagate_to_every_peer() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     ja.ensure_peer_join().unwrap();
     jb.ensure_peer_join().unwrap();
     let a_id = ja.device_id().to_string();
@@ -371,7 +371,7 @@ async fn version_announce_republishes_only_when_the_version_changes() {
 async fn newer_version_available_reports_the_max_peer_version() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     ja.ensure_version_seen().unwrap();
     // b announces a build newer than anything this test binary could ever
     // actually be — standing in for "b has already updated, a hasn't yet".
@@ -404,7 +404,7 @@ async fn newer_version_available_reports_the_max_peer_version() {
 async fn master_password_rotation_keeps_old_media_readable_for_every_peer() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "old-pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "old-pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "old-pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
 
@@ -453,7 +453,7 @@ async fn master_password_rotation_keeps_old_media_readable_for_every_peer() {
 async fn relays_disabled_peers_still_sync_on_lan() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
 
     // LAN-only network config: no relays, no public address lookup.
     let cfg = memorious_core::node::NetConfig {

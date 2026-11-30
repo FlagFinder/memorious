@@ -49,8 +49,8 @@ async fn unknown_properties_kinds_and_values_survive_storage() {
 async fn unknown_properties_survive_a_sync_hop_through_an_old_peer() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
-    let jc = Journal::init_with_secret(&dir.path().join("c"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
+    let jc = Journal::init_with_secret(&dir.path().join("c"), ja.secret(), "pw").unwrap();
     for v in future_events() {
         ja.store_insert_remote_for_test(&serde_json::from_value::<Event>(v).unwrap());
     }

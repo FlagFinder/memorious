@@ -136,11 +136,17 @@ impl Journal {
         self.store.meta_delete(&format!("{KNOCK}{endpoint_id}"))
     }
 
-    /// Forget a peer entirely: its allowance and everything this device recorded about it. Its next sync is a first knock.
-    pub fn remove_peer(&self, endpoint_id: &str) -> Result<()> {
+    /// Drop everything this device keeps about an endpoint, without telling the network (a device that moved to a new endpoint).
+    pub(crate) fn forget_peer_local(&self, endpoint_id: &str) -> Result<()> {
         for prefix in PEER_KEYS {
             self.store.meta_delete(&format!("{prefix}{endpoint_id}"))?;
         }
+        Ok(())
+    }
+
+    /// Forget a peer entirely: its allowance and everything this device recorded about it. Its next sync is a first knock.
+    pub fn remove_peer(&self, endpoint_id: &str) -> Result<()> {
+        self.forget_peer_local(endpoint_id)?;
         // and every other member: it is a stranger again until accepted by hand
         self.publish_remove(endpoint_id)?;
         Ok(())
