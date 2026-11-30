@@ -266,23 +266,55 @@
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
 }
 
-/* overview of the whole canvas, bottom right (zoom bar under it); click or drag to go there */
+/* overview of the whole canvas, top right (below the page header); click or drag to go there. It collapses to a small map button in
+   the same corner, as on the iOS canvas. The zoom bar stays bottom right. */
 .canvas-minimap {
   position: absolute;
   right: max(14px, env(safe-area-inset-right));
-  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 42px); /* sits on the zoom bar */
+  top: calc(max(14px, env(safe-area-inset-top)) + 52px);
   width: 200px;
   height: 140px;
   z-index: 3;
   background: var(--paper);
   border: 1px solid var(--line-strong);
-  border-bottom: none;
-  border-radius: 10px 10px 0 0;
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.12);
   touch-action: none;
   cursor: pointer;
 }
+.canvas-mini-collapse,
+.canvas-mini-open {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  top: calc(max(14px, env(safe-area-inset-top)) + 52px);
+  z-index: 4;
+}
+.canvas-mini-collapse {
+  right: calc(max(14px, env(safe-area-inset-right)) + 4px);
+  top: calc(max(14px, env(safe-area-inset-top)) + 52px + 4px);
+  width: 28px;
+  height: 28px;
+  min-width: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 99px;
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  color: var(--brand);
+  cursor: pointer;
+}
+.canvas-mini-open {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 99px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.12);
+}
 
-/* zoom bar under the minimap */
+/* zoom bar, bottom right */
 .canvas-zoom {
   position: absolute;
   right: max(14px, env(safe-area-inset-right));
@@ -296,7 +328,8 @@
   z-index: 3;
   background: var(--paper);
   border: 1px solid var(--line-strong);
-  border-radius: 0 0 10px 10px;
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.12);
 }
 .canvas-zoom .canvas-btn {
   border: none;
@@ -315,9 +348,9 @@
   z-index: 3;
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.12);
 }
-/* the touch marker handle rides above whatever is in that corner */
+/* the touch marker handle rides above the zoom bar */
 .canvas-view.mini-on .canvas-move-marker {
-  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 42px + 140px + 8px);
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 42px + 8px);
 }
 
 /* the time range of ink shown (RangeControls) */

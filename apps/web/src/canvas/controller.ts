@@ -144,6 +144,7 @@ export class CanvasController {
   private miniBounds: { key: string; b: [number, number, number, number] | null } = { key: '', b: null }
   private miniMap = { minX: 0, minY: 0, scale: 1, offX: 0, offY: 0 }
   private miniOn = false
+  private miniOpen = true // shown (false = collapsed to a button in the page, so nothing of it is drawn)
   private miniDrag = false
   private ctx: Record<'base' | 'imgs' | 'ink' | 'float' | 'over', CanvasRenderingContext2D>
   private tmpInk = document.createElement('canvas')
@@ -320,9 +321,10 @@ export class CanvasController {
     this.rebuild()
   }
   /** Show / hide the overview of the whole canvas (this month plus the months shown underneath). */
-  setMinimap(on: boolean) {
-    this.miniOn = on
-    this.mini.style.display = on ? 'block' : 'none'
+  setMinimap(on: boolean, open = this.miniOpen) {
+    this.miniOn = on && open
+    this.miniOpen = open
+    this.mini.style.display = this.miniOn ? 'block' : 'none'
     this.miniKey = ''
     this.drawMinimap()
   }
