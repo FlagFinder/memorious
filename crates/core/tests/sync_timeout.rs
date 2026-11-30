@@ -14,7 +14,7 @@ use tempfile::tempdir;
 async fn sync_with_blackholed_peer_fails_fast() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
     let b_id = b.addr().id;

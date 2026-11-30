@@ -173,7 +173,7 @@ mod tests {
         // The migrated journal opens with the password and kept its identity.
         let j = Journal::open(&root, "swordfish").unwrap();
         assert_eq!(j.device_id(), "dev-legacy");
-        assert_eq!(j.secret(), &[42u8; 32]);
+        assert_eq!(j.secret(), [42u8; 32]);
         assert_eq!(
             j.store.meta_get("endpoint_secret").unwrap().unwrap(),
             vec![7u8; 32]

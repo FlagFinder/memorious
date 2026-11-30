@@ -21,7 +21,7 @@ fn now_ms() -> i64 {
 async fn peers_report_events_and_media_held() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     a.journal().capture_text("one").unwrap();
     a.capture_blob(MediaKind::Photo, b"pixels".to_vec()).await.unwrap();
@@ -81,7 +81,7 @@ async fn peers_report_events_and_media_held() {
 async fn media_behind_is_yellow_until_fetched() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     a.capture_blob(MediaKind::Photo, b"first".to_vec()).await.unwrap();
 

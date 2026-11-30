@@ -605,7 +605,7 @@ async fn ping_endpoint_reports_reachable_peers() {
     let peer = Node::spawn(Journal::init(&dir.path().join("peer"), "pw").unwrap())
         .await
         .unwrap();
-    let sj = Journal::init_with_secret(&dir.path().join("server"), *peer.journal().secret(), "pw")
+    let sj = Journal::init_with_secret(&dir.path().join("server"), peer.journal().secret(), "pw")
         .unwrap();
     sj.set_passcode("sesame").unwrap();
     let data_dir = dir.path().join("server");
@@ -816,7 +816,7 @@ async fn master_password_rotate_and_adopt_over_http() {
 
     // A second peer that hasn't adopted yet: wrong guess is rejected...
     let dir2 = tempfile::tempdir().unwrap();
-    let secret = *state.node.journal().secret();
+    let secret = state.node.journal().secret();
     let jb = Journal::init_with_secret(&dir2.path().join("b"), secret, "pw").unwrap();
     let b = Node::spawn(jb).await.unwrap();
     b.sync_with(&state.node.addr()).await.unwrap();

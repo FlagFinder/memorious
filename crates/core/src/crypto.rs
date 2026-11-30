@@ -129,6 +129,77 @@ impl KeySet {
     }
 }
 
+impl KeySet {
+    /// The two derived keys as bytes (db key then key-wrapping key). Used to hand a rotated network's keys to its members, sealed.
+    pub fn to_bytes(&self) -> zeroize::Zeroizing<[u8; 2 * KEY_LEN]> {
+        let mut out = [0u8; 2 * KEY_LEN];
+        out[..KEY_LEN].copy_from_slice(&self.db_key);
+        out[KEY_LEN..].copy_from_slice(&self.kwk);
+        zeroize::Zeroizing::new(out)
+    }
+
+    pub fn from_bytes(b: &[u8; 2 * KEY_LEN]) -> Self {
+        let mut db_key = [0u8; KEY_LEN];
+        let mut kwk = [0u8; KEY_LEN];
+        db_key.copy_from_slice(&b[..KEY_LEN]);
+        kwk.copy_from_slice(&b[KEY_LEN..]);
+        Self { db_key, kwk }
+    }
+}
+
+const SEAL_CONTEXT: &str = "memorious seal to endpoint v1";
+
+fn seal_key(shared: &[u8; 32], epk: &[u8; 32], recipient: &[u8; 32]) -> [u8; 32] {
+    let mut input = Vec::with_capacity(96);
+    input.extend_from_slice(shared);
+    input.extend_from_slice(epk);
+    input.extend_from_slice(recipient);
+    let k = blake3::derive_key(SEAL_CONTEXT, &input);
+    input.zeroize();
+    k
+}
+
+/// Seal `plaintext` so that only the holder of the ed25519 secret behind `recipient_pub` can open it. `recipient_pub` is an iroh
+/// endpoint id (its public key), so any peer's address doubles as the key to send it something private: an ephemeral X25519 key
+/// agreement against that key (converted to its Montgomery form), then XChaCha20-Poly1305. Output: ephemeral key (32) ‖ nonce (24) ‖ ciphertext.
+pub fn seal_to_endpoint(recipient_pub: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>> {
+    use curve25519_dalek::montgomery::MontgomeryPoint;
+    let r = ed25519_dalek::VerifyingKey::from_bytes(recipient_pub).context("not a valid endpoint key")?.to_montgomery();
+    let mut e = [0u8; 32];
+    rand::rngs::OsRng.try_fill_bytes(&mut e)?;
+    let epk = MontgomeryPoint::mul_base_clamped(e);
+    let shared = r.mul_clamped(e);
+    e.zeroize();
+    let key = seal_key(shared.as_bytes(), epk.as_bytes(), r.as_bytes());
+    let mut nonce = [0u8; WRAP_NONCE_LEN];
+    rand::rngs::OsRng.try_fill_bytes(&mut nonce)?;
+    let ct = XChaCha20Poly1305::new((&key).into())
+        .encrypt(XNonce::from_slice(&nonce), plaintext)
+        .map_err(|_| anyhow::anyhow!("seal"))?;
+    let mut out = Vec::with_capacity(32 + WRAP_NONCE_LEN + ct.len());
+    out.extend_from_slice(epk.as_bytes());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+/// Open what [`seal_to_endpoint`] sealed, with the endpoint's secret key (the 32-byte seed iroh keeps). Fails for anyone else.
+pub fn open_sealed(seed: &[u8; 32], sealed: &[u8]) -> Result<Vec<u8>> {
+    use curve25519_dalek::montgomery::MontgomeryPoint;
+    if sealed.len() < 32 + WRAP_NONCE_LEN + TAG_LEN {
+        bail!("sealed box too short");
+    }
+    let epk = MontgomeryPoint(sealed[..32].try_into().expect("32 bytes"));
+    let mut scalar = ed25519_dalek::SigningKey::from_bytes(seed).to_scalar_bytes();
+    let mine = MontgomeryPoint::mul_base_clamped(scalar);
+    let shared = epk.mul_clamped(scalar);
+    scalar.zeroize();
+    let key = seal_key(shared.as_bytes(), epk.as_bytes(), mine.as_bytes());
+    XChaCha20Poly1305::new((&key).into())
+        .decrypt(XNonce::from_slice(&sealed[32..32 + WRAP_NONCE_LEN]), &sealed[32 + WRAP_NONCE_LEN..])
+        .map_err(|_| anyhow::anyhow!("not sealed to this endpoint"))
+}
+
 /// A sealed blob ready for ingest: ciphertext plus the material to wrap.
 pub struct Sealed {
     pub ciphertext: Vec<u8>,
@@ -341,6 +412,20 @@ mod tests {
         let wrong = KeySet::derive("wrong", &salt, &tiny_params()).unwrap();
         let err = wrong.unwrap(&crypto).unwrap_err();
         assert!(err.to_string().contains("wrong master password"));
+    }
+
+    #[test]
+    fn sealed_to_an_endpoint_opens_only_for_that_endpoint() {
+        let a = iroh::SecretKey::generate();
+        let b = iroh::SecretKey::generate();
+        let sealed = seal_to_endpoint(a.public().as_bytes(), b"the new secret").unwrap();
+        assert_eq!(open_sealed(&a.to_bytes(), &sealed).unwrap(), b"the new secret");
+        assert!(open_sealed(&b.to_bytes(), &sealed).is_err(), "another endpoint cannot open it");
+        let mut tampered = sealed.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(open_sealed(&a.to_bytes(), &tampered).is_err());
+        // randomized: sealing twice gives different bytes
+        assert_ne!(sealed, seal_to_endpoint(a.public().as_bytes(), b"the new secret").unwrap());
     }
 
     #[test]

@@ -80,7 +80,7 @@ fn months_with_ink_are_listed() {
 async fn ink_syncs_to_a_peer() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
 
@@ -101,7 +101,7 @@ async fn an_op_that_syncs_in_late_is_still_after_the_readers_cursor() {
     // recorded_at, so the late op still shows up in the next poll.
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
 
@@ -140,7 +140,7 @@ async fn subscribers_hear_about_new_ink_and_only_ink() {
 async fn ink_that_syncs_in_from_a_peer_is_announced_too() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
     let mut rx = b.journal().subscribe_ink();

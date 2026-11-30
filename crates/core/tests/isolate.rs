@@ -63,7 +63,7 @@ async fn an_isolated_peer_refuses_sync_in_both_directions_then_rejoins_cleanly()
     let dir = tempdir().unwrap();
     let pa = dir.path().join("a");
     let ja = Journal::init(&pa, "pw").unwrap();
-    let jb = Journal::init_with_secret(&dir.path().join("b"), *ja.secret(), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
     let a = Node::spawn(ja).await.unwrap();
     let b = Node::spawn(jb).await.unwrap();
     for t in ["one", "two", "three"] {

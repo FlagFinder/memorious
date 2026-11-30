@@ -32,7 +32,7 @@ fn slots_merge_adjacent_runs_and_prune_the_window() {
 async fn alive_slots_and_link_outcomes_cross_the_handshake() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     let jb = Journal::init_with_secret(&dir.path().join("b"), secret, "pw").unwrap();
     let b = Node::spawn(jb).await.unwrap();
@@ -66,7 +66,7 @@ async fn alive_slots_and_link_outcomes_cross_the_handshake() {
 async fn newest_held_is_judged_by_the_peers_heads() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     a.journal().capture_text("order bolts").unwrap();
     a.journal().capture_text("call Paula about the calendar").unwrap();
@@ -119,7 +119,7 @@ async fn newest_event_names_the_drawing_and_quotes_the_transcript() {
 async fn a_failed_attempt_is_visible_and_a_nudge_pushes_soon() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn(ja).await.unwrap();
     let jb = Journal::init_with_secret(&dir.path().join("b"), secret, "pw").unwrap();
     let b = Node::spawn(jb).await.unwrap();

@@ -115,7 +115,7 @@ mod tests {
     fn two_peers_converge_on_one_annotation_winner() {
         let dir = tempdir().unwrap();
         let a = Journal::init(&dir.path().join("a"), "pw").unwrap();
-        let b = Journal::init_with_secret(&dir.path().join("b"), *a.secret(), "pw").unwrap();
+        let b = Journal::init_with_secret(&dir.path().join("b"), a.secret(), "pw").unwrap();
         let cap = media_capture(&a, false);
 
         // b receives the capture, then both enrich concurrently.

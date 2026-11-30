@@ -69,6 +69,20 @@ fn is_unreachable(e: &anyhow::Error) -> bool {
     m.contains("peer unreachable") || m.contains("connect to peer")
 }
 
+/// The peer closed the connection because our door secret was not the one it expects.
+#[derive(Debug)]
+pub struct BadDoor;
+impl std::fmt::Display for BadDoor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "peer refused our journal secret")
+    }
+}
+impl std::error::Error for BadDoor {}
+
+fn bad_door(conn: &Connection) -> bool {
+    matches!(conn.close_reason(), Some(ConnectionError::ApplicationClosed(c)) if c.error_code == VarInt::from(CLOSE_BAD_AUTH))
+}
+
 fn knocked_back(conn: &Connection) -> bool {
     matches!(conn.close_reason(), Some(ConnectionError::ApplicationClosed(c)) if c.error_code == VarInt::from(CLOSE_KNOCKING))
 }
@@ -299,6 +313,10 @@ enum Msg {
         /// The sender's alive slots (UTC 5-minute slots, last 7 days), see alive.rs. Optional for wire compat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alive: Option<crate::alive::Slots>,
+        /// Set by a device that has just moved to a new endpoint key: signed by the old one, so a member that has not heard of the
+        /// move yet can tell this is the same device. Optional for wire compat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handover: Option<crate::rotation::Handover>,
     },
     HelloAck {
         heads: Heads,
@@ -475,13 +493,16 @@ fn is_lan_ip(ip: &std::net::IpAddr) -> bool {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JournalTicket {
     pub secret: [u8; SECRET_LEN],
+    /// The door secret in force when the invite was made (differs from `secret` once the network has been rotated).
+    pub door: [u8; SECRET_LEN],
     addr: AddrWire,
 }
 
 impl JournalTicket {
-    pub fn new(secret: [u8; SECRET_LEN], addr: &EndpointAddr) -> Self {
+    pub fn new(secret: [u8; SECRET_LEN], door: [u8; SECRET_LEN], addr: &EndpointAddr) -> Self {
         Self {
             secret,
+            door,
             addr: AddrWire::from_addr(addr),
         }
     }
@@ -573,8 +594,9 @@ pub struct Node {
     sync_state: SyncState,
     journal: Arc<Journal>,
     blobs: BlobStore,
-    endpoint: Endpoint,
-    router: Router,
+    /// Swapped when this device rotates its endpoint key (`rotation.rs`); read it with [`Node::ep`].
+    endpoint: std::sync::RwLock<Endpoint>,
+    router: tokio::sync::Mutex<Router>,
     _fs_store: FsStore,
     /// One blob download at a time, and a pause after a hash the peer reset.
     fetch_gate: Arc<FetchGate>,
@@ -707,6 +729,47 @@ impl n0_future::Stream for BlobPlaintext {
     }
 }
 
+/// Bind an iroh endpoint with this device's key, shaped by the journal's per-device net config (presets::N0 minus whatever the owner
+/// turned off).
+async fn bind_endpoint(journal: &Journal, secret_key: SecretKey) -> Result<Endpoint> {
+    let cfg = journal.net_config();
+    let relay_mode = match cfg.relay_mode.as_str() {
+        "disabled" => iroh::RelayMode::Disabled,
+        "custom" => iroh::RelayMode::custom(
+            cfg.relay_urls
+                .iter()
+                .map(|u| u.parse().with_context(|| format!("bad relay url: {u}")))
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        _ => iroh::endpoint::default_relay_mode(),
+    };
+    let mut builder = Endpoint::builder(presets::Minimal).secret_key(secret_key).relay_mode(relay_mode);
+    if cfg.public_lookup {
+        use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
+        builder = builder
+            .address_lookup(PkarrPublisher::n0_dns())
+            .address_lookup(PkarrResolver::n0_dns())
+            .address_lookup(DnsAddressLookup::n0_dns());
+    }
+    builder.bind().await.context("bind iroh endpoint")
+}
+
+fn start_router(
+    endpoint: &Endpoint,
+    journal: &Arc<Journal>,
+    blobs: &BlobStore,
+    fetch_gate: &Arc<FetchGate>,
+    embedder: &crate::mcp_quic::SharedEmbedder,
+) -> Router {
+    let proto = SyncProto { journal: journal.clone(), blobs: blobs.clone(), endpoint: endpoint.clone(), fetch_gate: fetch_gate.clone() };
+    let blobs_proto = Gated { inner: BlobsProtocol::new(blobs, None), journal: journal.clone() };
+    Router::builder(endpoint.clone())
+        .accept(SYNC_ALPN, proto)
+        .accept(iroh_blobs::ALPN, blobs_proto)
+        .accept(crate::mcp_quic::MCP_ALPN, crate::mcp_quic::McpProto { journal: journal.clone(), embedder: embedder.clone() })
+        .spawn()
+}
+
 impl Node {
     /// Bind an endpoint, register sync + blobs protocols, and start accepting.
     pub async fn spawn(journal: Journal) -> Result<Self> {
@@ -769,45 +832,11 @@ impl Node {
             }
         };
 
-        // Network shape comes from the journal's (per-device) net config.
-        // presets::N0 minus whatever the owner turned off.
-        let cfg = journal.net_config();
-        let relay_mode = match cfg.relay_mode.as_str() {
-            "disabled" => iroh::RelayMode::Disabled,
-            "custom" => iroh::RelayMode::custom(
-                cfg.relay_urls
-                    .iter()
-                    .map(|u| u.parse().with_context(|| format!("bad relay url: {u}")))
-                    .collect::<Result<Vec<_>>>()?,
-            ),
-            _ => iroh::endpoint::default_relay_mode(),
-        };
-        let mut builder = Endpoint::builder(presets::Minimal)
-            .secret_key(secret_key)
-            .relay_mode(relay_mode);
-        if cfg.public_lookup {
-            use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
-            builder = builder
-                .address_lookup(PkarrPublisher::n0_dns())
-                .address_lookup(PkarrResolver::n0_dns())
-                .address_lookup(DnsAddressLookup::n0_dns());
-        }
-        let endpoint = builder.bind().await.context("bind iroh endpoint")?;
+        let endpoint = bind_endpoint(&journal, secret_key).await?;
 
         let fetch_gate = Arc::new(FetchGate::new());
-        let proto = SyncProto {
-            journal: journal.clone(),
-            blobs: blobs.clone(),
-            endpoint: endpoint.clone(),
-            fetch_gate: fetch_gate.clone(),
-        };
-        let blobs_proto = Gated { inner: BlobsProtocol::new(&blobs, None), journal: journal.clone() };
         let embedder: crate::mcp_quic::SharedEmbedder = Arc::default();
-        let router = Router::builder(endpoint.clone())
-            .accept(SYNC_ALPN, proto)
-            .accept(iroh_blobs::ALPN, blobs_proto)
-            .accept(crate::mcp_quic::MCP_ALPN, crate::mcp_quic::McpProto { journal: journal.clone(), embedder: embedder.clone() })
-            .spawn();
+        let router = start_router(&endpoint, &journal, &blobs, &fetch_gate, &embedder);
 
         // "Alive" heartbeat for the Peers page: mark this device alive in the current 5-minute slot, now and every minute
         // while the node exists (the task ends when the journal is dropped).
@@ -836,8 +865,8 @@ impl Node {
             sync_state: SyncState::default(),
             journal,
             blobs,
-            endpoint,
-            router,
+            endpoint: std::sync::RwLock::new(endpoint.clone()),
+            router: tokio::sync::Mutex::new(router),
             _fs_store: fs_store,
             fetch_gate,
             embedder,
@@ -893,6 +922,7 @@ impl Node {
         let mut wrong = password_is_a_guess;
         loop {
             let journal = Journal::init_with_secret(root, ticket.secret, &password)?;
+            journal.set_door(ticket.door)?;
             // From here on a failure must not leave the half-made journal behind: `init_with_secret` refuses to run over an
             // existing db.sqlite, so a peer that was unreachable (or a mistyped password) would otherwise turn every retry
             // into "journal already exists" and, on next launch, into an empty journal that asks to be unlocked.
@@ -932,7 +962,7 @@ impl Node {
     /// second call fails with [`AlreadyAsking`] rather than knocking again; and every attempt comes from this node's one endpoint,
     /// which the other side keys its knock by, so it only ever holds one. Returns the first sync report that goes through.
     pub async fn ask_to_join(&self, addr: &EndpointAddr) -> Result<SyncReport> {
-        let id = self.endpoint.id().to_string();
+        let id = self.ep().id().to_string();
         let guard = AskGuard::begin(format!("node:{id}"), crate::trust::knock_code(&id))?;
         self.ask_loop(addr, &guard, true).await
     }
@@ -1025,6 +1055,7 @@ impl Node {
     pub async fn join_write_only(root: &Path, ticket: &str, password: &str) -> Result<Self> {
         let ticket = JournalTicket::decode(ticket)?;
         let journal = Journal::init_with_secret(root, ticket.secret, password)?;
+        journal.set_door(ticket.door)?;
         journal.set_write_only(true)?;
         Self::spawn(journal).await
     }
@@ -1060,7 +1091,7 @@ impl Node {
         let (node, mut report, used) = Self::pair_from_ticket_inner(root, ticket, password, password_is_a_guess, prompt).await?;
         let peer_addr = JournalTicket::decode(ticket)?.addr()?;
         report.blobs_fetched = fetch_missing_blobs(
-            &node.endpoint,
+            &node.ep(),
             &node.blobs,
             &node.journal,
             &peer_addr,
@@ -1075,8 +1106,49 @@ impl Node {
         &self.journal
     }
 
-    pub fn endpoint(&self) -> &Endpoint {
-        &self.endpoint
+    /// Rotate the network: a new door secret and a new endpoint key for every device that stays (this one included), none of it given
+    /// to anyone who is not listed. Devices that are offline keep their old endpoint until they hear, and are dialled there meanwhile.
+    pub async fn rotate_network(&self) -> Result<usize> {
+        let members = self.journal.rotation_members()?;
+        self.rotate_network_with(&members).await
+    }
+
+    /// [`Self::rotate_network`] to an explicit list of the endpoints that stay.
+    pub async fn rotate_network_with(&self, members: &[String]) -> Result<usize> {
+        let n = self.journal.publish_rotate(members)?.len();
+        self.finish_rotation().await?;
+        Ok(n)
+    }
+
+    /// If a rotation has been applied to this device, move to its new endpoint key now: bind it, start answering on it, tell the log
+    /// where we are, and stop answering on the old one. Called from the loops that already run; cheap when there is nothing to do.
+    pub async fn finish_rotation(&self) -> Result<bool> {
+        if self.journal.store.meta_get(crate::rotation::REBIND)?.is_none() {
+            return Ok(false);
+        }
+        let old_seed = self.journal.store.meta_get("endpoint_secret")?;
+        let new_key = SecretKey::generate();
+        let endpoint = bind_endpoint(&self.journal, new_key.clone()).await?;
+        let router = start_router(&endpoint, &self.journal, &self.blobs, &self.fetch_gate, &self.embedder);
+        if let Some(old) = old_seed {
+            self.journal.store.meta_set("endpoint_secret_prev", &old)?;
+        }
+        self.journal.store.meta_set("endpoint_secret", &new_key.to_bytes())?;
+        let old_endpoint = std::mem::replace(&mut *self.endpoint.write().unwrap(), endpoint.clone());
+        let old_router = std::mem::replace(&mut *self.router.lock().await, router);
+        self.journal.store.meta_delete(crate::rotation::REBIND)?;
+        let _ = self.journal.publish_own_endpoint(&endpoint.id().to_string());
+        let _ = old_router.shutdown().await;
+        old_endpoint.close().await;
+        Ok(true)
+    }
+
+    pub fn endpoint(&self) -> Endpoint {
+        self.ep()
+    }
+
+    fn ep(&self) -> Endpoint {
+        self.endpoint.read().unwrap().clone()
     }
 
     /// The ping loop tells the node when the next scheduled sync is due, so the Peers page can say "sends in 4 min".
@@ -1108,18 +1180,18 @@ impl Node {
 
     /// This node's endpoint id (what peers know us by).
     pub fn endpoint_id(&self) -> iroh::EndpointId {
-        self.endpoint.id()
+        self.ep().id()
     }
 
     /// Our current address, waiting briefly for direct addresses to be discovered.
     pub fn addr(&self) -> EndpointAddr {
-        self.endpoint.addr()
+        self.ep().addr()
     }
 
     /// Wait until the address is dialable (has at least one transport addr).
     pub async fn dialable_addr(&self) -> Result<EndpointAddr> {
         for _ in 0..100 {
-            let addr = self.endpoint.addr();
+            let addr = self.ep().addr();
             if !addr.addrs.is_empty() {
                 return Ok(addr);
             }
@@ -1147,7 +1219,7 @@ impl Node {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                addr = self.endpoint.addr();
+                addr = self.ep().addr();
             }
         }
         Ok(crate::mcp_quic::AgentTicket::new(key, &addr).encode())
@@ -1163,11 +1235,11 @@ impl Node {
 
     /// Pairing ticket for this journal, pointing at this peer.
     pub fn ticket(&self) -> Result<String> {
-        let addr = self.endpoint.addr();
+        let addr = self.ep().addr();
         if addr.addrs.is_empty() {
             bail!("endpoint address not ready yet");
         }
-        Ok(JournalTicket::new(*self.journal.secret(), &addr).encode())
+        Ok(JournalTicket::new(self.journal.secret(), self.journal.door(), &addr).encode())
     }
 
     /// Store media bytes in the blob store and append a capture event referencing them.
@@ -1426,7 +1498,7 @@ impl Node {
             return Ok(report); // nothing to fetch: a write-only peer references no one else's media
         }
         report.blobs_fetched = fetch_missing_blobs(
-            &self.endpoint,
+            &self.ep(),
             &self.blobs,
             &self.journal,
             addr,
@@ -1442,16 +1514,33 @@ impl Node {
     /// for the Peers page.
     pub async fn sync_events_with(&self, addr: &EndpointAddr) -> Result<SyncReport> {
         let guard = AttemptGuard::begin(&self.sync_state, addr.id.to_string());
-        let result = self.sync_events_with_inner(addr).await;
+        let mut result = Err(anyhow::anyhow!("no door secret"));
+        let mut used_current = false;
+        for door in self.journal.door_attempts(&addr.id.to_string()) {
+            used_current = door == self.journal.door();
+            result = self.sync_events_with_inner(addr, door).await;
+            if !matches!(&result, Err(e) if e.downcast_ref::<BadDoor>().is_some()) {
+                break;
+            }
+        }
+        if result.is_ok() {
+            let _ = self.journal.apply_rotation();
+            let _ = self.finish_rotation().await;
+            let _ = self.journal.forget_superseded();
+            // it answered to the current door secret, so it has caught up
+            if self.journal.door_pending(&addr.id.to_string()) && used_current {
+                let _ = self.journal.clear_door_pending(&addr.id.to_string());
+            }
+        }
         guard.finish(result.as_ref().err().map(|e| format!("{e:#}")));
         result
     }
 
-    async fn sync_events_with_inner(&self, addr: &EndpointAddr) -> Result<SyncReport> {
+    async fn sync_events_with_inner(&self, addr: &EndpointAddr, door: [u8; SECRET_LEN]) -> Result<SyncReport> {
         if self.journal.is_isolated()? {
             anyhow::bail!("this peer is isolated: end isolation before syncing");
         }
-        let conn = tokio::time::timeout(SYNC_CONNECT_TIMEOUT, self.endpoint.connect(addr.clone(), SYNC_ALPN))
+        let conn = tokio::time::timeout(SYNC_CONNECT_TIMEOUT, self.ep().connect(addr.clone(), SYNC_ALPN))
             .await
             .map_err(|_| {
                 anyhow::anyhow!("peer unreachable ({}s)", SYNC_CONNECT_TIMEOUT.as_secs())
@@ -1459,18 +1548,19 @@ impl Node {
             .context("connect to peer")?;
         let (mut send, mut recv) = conn.open_bi().await?;
 
-        let my_addr = self.dialable_addr().await.unwrap_or_else(|_| self.endpoint.addr());
+        let my_addr = self.dialable_addr().await.unwrap_or_else(|_| self.ep().addr());
         let _ = self.journal.touch_alive(unix_now_ms());
         write_msg(
             &mut send,
             &Msg::Hello {
-                auth: auth_token(self.journal.secret()),
+                auth: auth_token(&door),
                 heads: self.journal.store.heads()?,
                 addr: AddrWire::from_addr(&my_addr),
                 device: Some(self.journal.device_id().to_string()),
                 media: self.media_held().await.ok(),
                 receive: self.journal.is_write_only()?.then_some(false),
                 alive: self.journal.alive_self().ok(),
+                handover: self.journal.handover_for(self.ep().id().as_bytes()),
             },
         )
         .await?;
@@ -1482,7 +1572,10 @@ impl Node {
                 // the close code may land a moment after the stream ends
                 let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
                 if knocked_back(&conn) {
-                    return Err(Knocking { code: crate::trust::knock_code(&self.endpoint.id().to_string()) }.into());
+                    return Err(Knocking { code: crate::trust::knock_code(&self.ep().id().to_string()) }.into());
+                }
+                if bad_door(&conn) {
+                    return Err(BadDoor.into());
                 }
                 match other {
                     Ok(Some(other)) => bail!("protocol violation: expected HelloAck, got {other:?}"),
@@ -1550,7 +1643,7 @@ impl Node {
         self.remember_peer_addr(addr);
         // retention is time-driven: announce whatever has become droppable since the last time we looked
         let _ = self.journal.announce_retention_releases(unix_now_ms());
-        let _ = self.journal.publish_own_endpoint(&self.endpoint.id().to_string());
+        let _ = self.journal.publish_own_endpoint(&self.ep().id().to_string());
         Ok(report)
     }
 
@@ -1589,7 +1682,8 @@ impl Node {
         self.journal.reject_knock(endpoint_id)
     }
 
-    /// Remove a peer: forget it entirely, so it stops being dialled and, if it syncs with us again, it is a first knock.
+    /// Remove a peer: forget it entirely, so it stops being dialled and, if it syncs with us again, it is a first knock. The network
+    /// Removing is not rotating: rotate the network (`rotate_network`) to shut a device out for good.
     pub fn remove_peer(&self, endpoint_id: &str) -> Result<()> {
         self.journal.remove_peer(endpoint_id)?;
         self.sync_state.attempts.lock().unwrap().remove(endpoint_id);
@@ -1599,6 +1693,8 @@ impl Node {
     /// Known sync peers with their device mapping, last contact, and (when
     /// the endpoint still holds a live path) the transport in use.
     pub async fn peers(&self) -> Result<Vec<PeerInfo>> {
+        let _ = self.finish_rotation().await;
+        let _ = self.journal.forget_superseded();
         let store = &self.journal.store;
         let mut out = Vec::new();
         // every peer we have synced with, plus those accepted but not yet synced with (listed at once, as pending)
@@ -1617,7 +1713,7 @@ impl Node {
             }
         }
         // the rest of the network (mesh.rs): every other device's endpoint is in the log; listing it makes the ping and sync loops dial it
-        let me = self.endpoint.id().to_string();
+        let me = self.ep().id().to_string();
         let mut introduced_device: HashMap<String, String> = HashMap::new();
         for (device, endpoint) in self.journal.network_endpoints()? {
             let removed = matches!(self.journal.log_decision(&endpoint)?, Some(crate::membership::Decision::Removed { .. }));
@@ -1641,7 +1737,7 @@ impl Node {
             // data off the relay as soon as a direct path works, so an active
             // direct path means the relay (if also active) is only standby.
             let conn = match endpoint_id.parse::<iroh::EndpointId>() {
-                Ok(id) => self.endpoint.remote_info(id).await.and_then(|info| {
+                Ok(id) => self.ep().remote_info(id).await.and_then(|info| {
                     let active: Vec<_> = info
                         .addrs()
                         .filter(|a| matches!(a.usage(), iroh::endpoint::TransportAddrUsage::Active))
@@ -1744,7 +1840,7 @@ impl Node {
             "isolated": journal.is_isolated()?,
             "write_only": journal.is_write_only()?,
             "knocks": journal.knocks(unix_now_ms())?,
-            "knock_code": crate::trust::knock_code(&self.endpoint.id().to_string()),
+            "knock_code": crate::trust::knock_code(&self.ep().id().to_string()),
             "retention": journal.retention_policy()?,
             "entries": timeline.entries,
             "trash": journal.trash()?.len(),
@@ -1782,9 +1878,9 @@ impl Node {
     /// mobile face: the app closes the journal before deleting its data
     /// dir). Releases the endpoint, the blob store and its database.
     pub async fn shutdown_ref(&self) {
-        let _ = self.router.shutdown().await;
+        let _ = self.router.lock().await.shutdown().await;
         let _ = self.blobs.shutdown().await;
-        self.endpoint.close().await;
+        self.ep().close().await;
     }
 }
 
@@ -2250,12 +2346,16 @@ impl ProtocolHandler for SyncProto {
 
         let (heads, initiator_addr, initiator_device, initiator_media, initiator_receive, initiator_alive) =
             match read_msg(&mut recv).await.map_err(acc)? {
-                Some(Msg::Hello { auth, heads, addr, device, media, receive, alive, .. }) => {
-                    if auth != auth_token(self.journal.secret()) {
+                Some(Msg::Hello { auth, heads, addr, device, media, receive, alive, handover, .. }) => {
+                    if !self.journal.door_admits(&connection.remote_id().to_string(), &auth, auth_token) {
                         connection.close(VarInt::from(CLOSE_BAD_AUTH), b"bad auth");
                         return Err(AcceptError::from_err(std::io::Error::other(
                             "peer failed journal auth",
                         )));
+                    }
+                    if let Some(h) = &handover {
+                        // a member that moved to a new endpoint key: let it in on the old key's word
+                        let _ = self.journal.accept_handover(connection.remote_id().as_bytes(), h);
                     }
                     (heads, addr.to_addr().map_err(acc)?, device, media, receive, alive)
                 }
@@ -2327,6 +2427,8 @@ impl ProtocolHandler for SyncProto {
             .map_err(acc)?;
         send.finish()?;
 
+        // A rotation may have just arrived in what the peer sent.
+        let _ = self.journal.apply_rotation();
         // Events are converged both ways at this point — a real contact.
         let _ = self.journal.record_sync_contact(
             &connection.remote_id().to_string(),
@@ -2410,7 +2512,7 @@ mod tests {
     fn ticket_round_trips() {
         let addr = EndpointAddr::new(SecretKey::generate().public())
             .with_ip_addr("127.0.0.1:4242".parse().unwrap());
-        let ticket = JournalTicket::new([7u8; SECRET_LEN], &addr);
+        let ticket = JournalTicket::new([7u8; SECRET_LEN], [8u8; SECRET_LEN], &addr);
         let s = ticket.encode();
         assert!(s.starts_with("memorious"));
         let back = JournalTicket::decode(&s).unwrap();
@@ -2614,9 +2716,10 @@ mod tests {
         })
         .await;
 
+        let ep = node.ep();
         let fetch = || {
             fetch_missing_blobs(
-                &node.endpoint,
+                &ep,
                 &node.blobs,
                 &node.journal,
                 &addr,
@@ -2661,9 +2764,10 @@ mod tests {
         })
         .await;
 
+        let ep = node.ep();
         let fetch = || {
             fetch_missing_blobs(
-                &node.endpoint,
+                &ep,
                 &node.blobs,
                 &node.journal,
                 &addr,
@@ -2705,7 +2809,7 @@ mod tests {
         .await;
 
         fetch_missing_blobs(
-            &node.endpoint,
+            &node.ep(),
             &node.blobs,
             &node.journal,
             &addr,

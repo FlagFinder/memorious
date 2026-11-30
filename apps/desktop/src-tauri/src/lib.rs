@@ -949,7 +949,7 @@ async fn sync_now<R: tauri::Runtime>(
             .ok_or("no known peer — paste a ticket")?,
     };
     let t = JournalTicket::decode(&ticket_str).map_err(estr)?;
-    if &t.secret != journal.secret() {
+    if t.secret != journal.secret() {
         return Err("ticket is for a different journal".into());
     }
     let report = n.sync_with(&t.addr().map_err(estr)?).await.map_err(estr)?;

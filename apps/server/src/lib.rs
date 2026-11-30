@@ -236,6 +236,8 @@ pub fn app(state: RouterState, web_dist: Option<PathBuf>) -> Router {
         .route("/peers/ping", post(ping_peers))
         .route("/peers/required", post(set_peer_required))
         .route("/peers/remove", post(remove_peer))
+        .route("/network", get(network_info))
+        .route("/network/rotate", post(rotate_network))
         .route("/knocks/accept", post(accept_knock))
         .route("/knocks/reject", post(reject_knock))
         .route("/peers/history", get(peers_history))
@@ -871,6 +873,24 @@ async fn accept_knock(State(state): State<SharedState>, Json(body): Json<Endpoin
 async fn reject_knock(State(state): State<SharedState>, Json(body): Json<EndpointBody>) -> Response {
     match state.node.reject_knock(&body.endpoint_id) {
         Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /api/network` — how big the network is as the log knows it and how far the latest rotation has got (`waiting`: old endpoints
+/// whose devices have not moved yet; they are dialled there until they do).
+async fn network_info(State(state): State<SharedState>) -> Response {
+    match state.journal().network_info() {
+        Ok(info) => Json(info).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `POST /api/network/rotate` — move every device that is let in to a new door secret and a new endpoint key. Whoever is not let in
+/// (removed, never accepted) is not told and cannot find the others.
+async fn rotate_network(State(state): State<SharedState>) -> Response {
+    match state.node.rotate_network().await {
+        Ok(n) => Json(json!({ "ok": true, "members": n })).into_response(),
         Err(e) => internal(e),
     }
 }

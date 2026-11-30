@@ -388,6 +388,9 @@ export interface JournalApi {
   rejectKnock(endpointId: string): Promise<void>
   /** Forget a peer entirely; if it syncs with us again it is a first knock. */
   removePeer(endpointId: string): Promise<void>
+  /** Move every device that is let in to a new door secret and endpoint key; whoever is not let in loses the network. Hosts that support it. */
+  rotateNetwork?(): Promise<{ members: number }>
+  networkInfo?(): Promise<{ members: number; rotated_at_ms: number | null; listed: number; waiting: string[] }>
   /** Per-peer alive/contact history for the Peers page (hosts that keep it). */
   peersHistory?(): Promise<PeersHistory>
   /** Originate a master-password change on this device: re-wraps existing

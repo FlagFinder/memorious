@@ -14,7 +14,7 @@ use tempfile::tempdir;
 async fn manual_gc_releases_voice_notes_only_and_the_network_learns_it() {
     let dir = tempdir().unwrap();
     let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
-    let secret = *ja.secret();
+    let secret = ja.secret();
     let a = Node::spawn_with_gc_interval(ja, Duration::from_millis(150)).await.unwrap();
     let voice = a.capture_audio(b"voice".to_vec(), AudioKind::Voice).await.unwrap();
     let music = a.capture_audio(b"song".to_vec(), AudioKind::Music).await.unwrap();
@@ -87,7 +87,7 @@ async fn accounting_says_who_has_a_file_and_when_nobody_does() {
     use memorious_core::accounting::{HolderState, Verdict};
     let dir = tempdir().unwrap();
     let jp = Journal::init(&dir.path().join("phone"), "pw").unwrap();
-    let secret = *jp.secret();
+    let secret = jp.secret();
     let phone = Node::spawn_with_gc_interval(jp, Duration::from_millis(150)).await.unwrap();
     let voice = phone.capture_audio(b"voice".to_vec(), AudioKind::Voice).await.unwrap();
     let vh = voice.blob_hash().unwrap().to_string();

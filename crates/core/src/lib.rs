@@ -25,6 +25,7 @@ pub mod oauth;
 pub mod peer_view;
 pub mod release;
 pub mod retention;
+pub mod rotation;
 pub mod search;
 #[cfg(feature = "embeddings")]
 pub mod embed_local;

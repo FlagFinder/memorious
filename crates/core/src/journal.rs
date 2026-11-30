@@ -148,12 +148,13 @@ pub struct Journal {
     pub store: Store,
     root: PathBuf,
     device_id: String,
-    secret: [u8; SECRET_LEN],
+    /// Behind a lock: a network rotation replaces the shared secret (and with it the salt and the keys) in place.
+    secret: std::sync::RwLock<[u8; SECRET_LEN]>,
     /// Argon2id salt and params — fixed for the journal's life (derived from
     /// `secret`, not the password; see `crypto::salt_from_secret`), kept
     /// here so a master-password rotation can re-derive keys without
     /// re-reading `keys.json`.
-    salt: [u8; crypto::SALT_LEN],
+    salt: std::sync::RwLock<[u8; crypto::SALT_LEN]>,
     params: KdfParams,
     /// Behind a lock, not a plain field: a master-password rotation swaps
     /// this in place (`rotate_master_password`/`adopt_master_password`)
@@ -203,8 +204,8 @@ impl Journal {
             store,
             root: root.to_path_buf(),
             device_id,
-            secret,
-            salt,
+            secret: std::sync::RwLock::new(secret),
+            salt: std::sync::RwLock::new(salt),
             params,
             keys: std::sync::RwLock::new(keys),
         })
@@ -266,8 +267,8 @@ impl Journal {
             store,
             root: root.to_path_buf(),
             device_id,
-            secret,
-            salt,
+            secret: std::sync::RwLock::new(secret),
+            salt: std::sync::RwLock::new(salt),
             params: keys_file.params,
             keys: std::sync::RwLock::new(keys),
         };
@@ -305,8 +306,13 @@ impl Journal {
         &self.device_id
     }
 
-    pub fn secret(&self) -> &[u8; SECRET_LEN] {
-        &self.secret
+    /// The shared secret of the network this journal belongs to (what an invite carries). A copy: a rotation can replace it.
+    pub fn secret(&self) -> [u8; SECRET_LEN] {
+        *self.secret.read().unwrap()
+    }
+
+    pub(crate) fn salt(&self) -> [u8; crypto::SALT_LEN] {
+        *self.salt.read().unwrap()
     }
 
     // ---- master password proof ----
@@ -324,7 +330,7 @@ impl Journal {
     /// Validate a candidate against this peer's active database key, without
     /// opening another connection or changing the journal password.
     pub fn check_master_password(&self, password: &str) -> Result<()> {
-        let candidate = KeySet::derive(password, &self.salt, &self.params)?;
+        let candidate = KeySet::derive(password, &self.salt(), &self.params)?;
         let candidate = zeroize::Zeroizing::new(candidate.db_key_hex());
         let active = zeroize::Zeroizing::new(self.keys.read().unwrap().db_key_hex());
         if candidate != active { bail!("wrong master password"); }
@@ -458,7 +464,7 @@ impl Journal {
     /// out-of-band — the password itself never travels through the event
     /// log (see the module note on pairing tickets).
     pub fn rotate_master_password(&self, new_password: &str) -> Result<()> {
-        let new_keys = KeySet::derive(new_password, &self.salt, &self.params)?;
+        let new_keys = KeySet::derive(new_password, &self.salt(), &self.params)?;
         for ev in self.store.all_events()? {
             if ev.kind != EventKind::Capture {
                 continue;
@@ -484,7 +490,7 @@ impl Journal {
     /// using it. Errors (rather than silently no-op) if there's no proof
     /// from anyone else to verify against yet — sync first.
     pub fn adopt_master_password(&self, candidate: &str) -> Result<()> {
-        let candidate_keys = KeySet::derive(candidate, &self.salt, &self.params)?;
+        let candidate_keys = KeySet::derive(candidate, &self.salt(), &self.params)?;
         if !self.prove_keys(&candidate_keys)? {
             bail!("no other device has published a password proof yet — sync first");
         }
@@ -1004,11 +1010,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path().join("j");
         let j = Journal::init(&root, PW).unwrap();
-        let (dev, secret) = (j.device_id().to_string(), *j.secret());
+        let (dev, secret) = (j.device_id().to_string(), j.secret());
         drop(j);
         let j = Journal::open(&root, PW).unwrap();
         assert_eq!(j.device_id(), dev);
-        assert_eq!(j.secret(), &secret);
+        assert_eq!(j.secret(), secret);
         assert!(root.join("blobs").is_dir());
         assert!(root.join("keys.json").is_file());
     }
@@ -1055,7 +1061,7 @@ mod tests {
     fn init_with_secret_joins_existing_journal() {
         let dir = tempdir().unwrap();
         let a = Journal::init(&dir.path().join("a"), PW).unwrap();
-        let b = Journal::init_with_secret(&dir.path().join("b"), *a.secret(), PW).unwrap();
+        let b = Journal::init_with_secret(&dir.path().join("b"), a.secret(), PW).unwrap();
         assert_eq!(a.secret(), b.secret());
         assert_ne!(a.device_id(), b.device_id());
         // Same secret + same password ⇒ identical wrapping keys: a key wrapped
@@ -1066,7 +1072,7 @@ mod tests {
         assert_eq!(ck, sealed.ck);
         assert_eq!(nb, sealed.nonce_base);
         // A device joined with the wrong password cannot unwrap.
-        let c = Journal::init_with_secret(&dir.path().join("c"), *a.secret(), "typo").unwrap();
+        let c = Journal::init_with_secret(&dir.path().join("c"), a.secret(), "typo").unwrap();
         assert!(c.unwrap_blob_keys(&envelope).is_err());
     }
 

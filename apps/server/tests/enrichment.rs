@@ -48,7 +48,7 @@ async fn media_from_a_peer_becomes_searchable_with_no_user_action() {
 
     // Server peer joins the same journal and syncs the capture in.
     let server_journal =
-        Journal::init_with_secret(&dir.path().join("server"), *phone.journal().secret(), "pw").unwrap();
+        Journal::init_with_secret(&dir.path().join("server"), phone.journal().secret(), "pw").unwrap();
     server_journal.set_passcode("sesame").unwrap();
     let data_dir = dir.path().join("server");
     let state = Arc::new(AppState::new(Node::spawn(server_journal).await.unwrap(), None, data_dir));
@@ -122,7 +122,7 @@ async fn flagged_captures_wait_out_the_grace_period() {
         .unwrap();
 
     let sweeper_journal =
-        Journal::init_with_secret(&dir.path().join("sweeper"), *capturer.journal().secret(), "pw")
+        Journal::init_with_secret(&dir.path().join("sweeper"), capturer.journal().secret(), "pw")
             .unwrap();
     let data_dir = dir.path().join("sweeper");
     let state = Arc::new(AppState::new(Node::spawn(sweeper_journal).await.unwrap(), None, data_dir));

@@ -284,7 +284,7 @@ async fn main() -> Result<()> {
             }
             let node = Node::spawn(open(&pw)?).await?;
             let t = JournalTicket::decode(&ticket)?;
-            if &t.secret != node.journal().secret() {
+            if t.secret != node.journal().secret() {
                 bail!("ticket is for a different journal");
             }
             let report = node.sync_with(&t.addr()?).await?;

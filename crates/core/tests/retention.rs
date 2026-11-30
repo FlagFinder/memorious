@@ -27,7 +27,7 @@ async fn wait_until(node: &Node, hash: &str, present: bool) {
 async fn phone_evicts_transcribed_voice_server_keeps_it_and_sync_restores_on_demand() {
     let dir = tempdir().unwrap();
     let jp = Journal::init(&dir.path().join("phone"), "pw").unwrap();
-    let js = Journal::init_with_secret(&dir.path().join("server"), *jp.secret(), "pw").unwrap();
+    let js = Journal::init_with_secret(&dir.path().join("server"), jp.secret(), "pw").unwrap();
     let eager = RetentionPolicy {
         voice_audio: Retain::AfterDays(0),
         redacted: Retain::AfterDays(0),
