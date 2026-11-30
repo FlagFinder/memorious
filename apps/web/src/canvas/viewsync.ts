@@ -34,6 +34,9 @@ export interface SharedView {
   months: string[]
   /** Which browser wrote it. Several browsers talk to one server (one device as far as the engine knows), so "mine" is decided here. */
   client?: string
+  /** The range of ink shown, ms: from, and to (null = up to now). Same as the iOS canvas. */
+  from_ms?: number
+  to_ms?: number | null
 }
 
 export function toShared(view: View, w: number, h: number, rest: Pick<SharedView, 'layers' | 'dim' | 'hide' | 'months'>): SharedView {
@@ -60,5 +63,7 @@ export function readShared(item: EphItem | null): SharedView | null {
     hide: v.hide === true,
     months: Array.isArray(v.months) ? v.months.filter((m) => typeof m === 'string') : [],
     client: typeof v.client === 'string' ? v.client : undefined,
+    from_ms: typeof v.from_ms === 'number' && Number.isFinite(v.from_ms) ? v.from_ms : undefined,
+    to_ms: typeof v.to_ms === 'number' && Number.isFinite(v.to_ms) ? v.to_ms : null,
   }
 }

@@ -42,3 +42,24 @@ export function monthLabel(key: string): string {
 
 export const isMonthKey = (s: string) => periodRe.test(s)
 
+
+/** The UTC span `[start, end)` in ms that a period key covers: a week, or for a legacy canvas a month. Mirrors iOS `periodSpan`. */
+export function periodSpan(key: string): { start: number; end: number } | null {
+  if (!isMonthKey(key)) return null
+  if (key.includes('-W')) {
+    const start = weekStart(key)
+    return { start, end: start + 7 * DAY }
+  }
+  const [y, m] = key.split('-').map(Number)
+  return { start: Date.UTC(y, m - 1, 1), end: Date.UTC(m === 12 ? y + 1 : y, m === 12 ? 0 : m, 1) }
+}
+
+/** Which of `keys` hold anything of the moment range `[from, to)` (ms; `to` may be Infinity), sorted. */
+export function periodsTouching(keys: string[], from: number, to: number): string[] {
+  return keys
+    .filter((k) => {
+      const s = periodSpan(k)
+      return !!s && s.start < to && s.end > from
+    })
+    .sort()
+}

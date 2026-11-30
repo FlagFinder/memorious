@@ -102,6 +102,30 @@ export class CanvasController {
   settings: Settings = structuredClone(DEFAULT_SETTINGS)
   layers: Layers = { pencil: true, pen: true, image: true }
   visibleMonths: string[] = []
+  /** The time range shown: ink recorded from `rangeFrom` to `rangeTo` (ms; Infinity = up to now, live). The period being drawn on is
+   *  filtered like the rest. A past end is read-only: nothing can be drawn there. Same model as the iOS canvas; not remembered. */
+  rangeFrom = CanvasController.defaultFrom()
+  rangeTo = Infinity
+  static defaultFrom(): number {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    d.setDate(d.getDate() - 7)
+    return d.getTime()
+  }
+  get readOnly(): boolean {
+    return Number.isFinite(this.rangeTo)
+  }
+  setRange(from: number, to: number) {
+    this.rangeFrom = from
+    this.rangeTo = to
+    this.others.clear()
+    this.baseKey = ''
+    this.clearSel()
+    if (this.readOnly) this.abortInput() // whatever was being drawn, never into the past
+    this.hooks.onChange()
+    this.rebuild()
+    this.drawMinimap()
+  }
   /** One finger draws (phones). Turns itself off the first time a pen is seen, so on an iPad fingers go back to panning. */
   touchDraws = false
   view: View = { x: 0, y: 0, z: 1 }
@@ -128,7 +152,7 @@ export class CanvasController {
   private dpr = Math.min(window.devicePixelRatio || 1, 2)
   private log: MonthLog
   private get events(): Ev[] {
-    return this.log.events()
+    return this.log.eventsInRange(this.rangeFrom, this.rangeTo)
   }
   private items: Item[] = []
   /** The selection. `ids`/`pieces` are this period's; `others` are the same shape's ink in each earlier period that is showing (wipe tool only). */
@@ -313,20 +337,20 @@ export class CanvasController {
     this.rebuild()
   }
   get canUndo() {
-    return this.log.canUndo
+    return !this.readOnly && this.log.canUndoSince(this.rangeFrom)
   }
   get canRedo() {
     return this.log.canRedo
   }
   undo() {
-    if (!this.log.undo()) return
+    if (this.readOnly || !this.log.undo(this.rangeFrom)) return
     this.sel = null
     this.data.added(this.month)
     this.hooks.onChange()
     this.rebuild()
   }
   redo() {
-    if (!this.log.redo()) return
+    if (this.readOnly || !this.log.redo()) return
     this.sel = null
     this.data.added(this.month)
     this.hooks.onChange()
@@ -466,9 +490,10 @@ export class CanvasController {
   private monthItems(m: string) {
     const log = this.data.log(m)
     const lf = this.liftOthers.get(m)
-    if (lf) return fold(log.events(), [{ type: 'delete', poly: lf.poly, only: lf.only, ids: lf.ids }]) // being dragged: draw it without the lifted ink
+    const evs = log.eventsInRange(this.rangeFrom, this.rangeTo)
+    if (lf) return fold(evs, [{ type: 'delete', poly: lf.poly, only: lf.only, ids: lf.ids }]) // being dragged: draw it without the lifted ink
     let e = this.others.get(m)
-    if (!e || e.v !== log.version) this.others.set(m, (e = { v: log.version, items: fold(log.events()) }))
+    if (!e || e.v !== log.version) this.others.set(m, (e = { v: log.version, items: fold(evs) }))
     return e.items
   }
 
@@ -903,7 +928,7 @@ export class CanvasController {
     // mouse: right (or ctrl-) button, middle button, or space + drag pans; the primary button draws
     const mousePan = e.pointerType === 'mouse' && (e.button === 1 || e.button === 2 || e.ctrlKey)
     // the pan tool (phones): whatever touches the canvas moves it instead of drawing
-    const draws = !(mousePan || this.spaceDown || this.tool === 'pan') && (e.pointerType !== 'touch' || this.touchDraws)
+    const draws = !(mousePan || this.spaceDown || this.tool === 'pan' || this.readOnly) && (e.pointerType !== 'touch' || this.touchDraws)
     if (!draws && e.pointerType === 'mouse') this.host.style.cursor = 'grabbing'
     if (mousePan && e.button !== 1) this.rightDown = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false }
     // lift-and-return: the previous stroke's pointerup hasn't arrived — finish it, never swallow the new one
