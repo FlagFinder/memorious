@@ -1217,6 +1217,23 @@ impl Node {
         bail!("endpoint never became dialable");
     }
 
+    /// Our address as we tell it to a peer: with the home relay when one is configured, waiting a moment for it to be learned (it comes
+    /// after the first direct address, e.g. just after a restart). A peer that stores an address without it can reach us on the same
+    /// network but not over the internet.
+    async fn addr_with_relay(&self) -> EndpointAddr {
+        let mut addr = self.dialable_addr().await.unwrap_or_else(|_| self.ep().addr());
+        if self.journal.net_config().relay_mode != "disabled" {
+            for _ in 0..40 {
+                if addr.relay_urls().next().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                addr = self.ep().addr();
+            }
+        }
+        addr
+    }
+
     /// Opt this node's MCP-over-QUIC search into meaning-based matching.
     pub fn set_embedder(&self, e: Arc<dyn crate::search::Embedder>) {
         *self.embedder.write().unwrap() = Some(e);
@@ -1565,7 +1582,7 @@ impl Node {
             .context("connect to peer")?;
         let (mut send, mut recv) = conn.open_bi().await?;
 
-        let my_addr = self.dialable_addr().await.unwrap_or_else(|_| self.ep().addr());
+        let my_addr = self.addr_with_relay().await;
         let _ = self.journal.touch_alive(unix_now_ms());
         write_msg(
             &mut send,
@@ -2377,6 +2394,7 @@ impl ProtocolHandler for SyncProto {
                         let _ = self.journal.store.meta_set(&format!("peer_network:{}", connection.remote_id()), n.as_bytes());
                     }
                     if !self.journal.door_admits(&connection.remote_id().to_string(), &auth, auth_token) {
+                        tracing::warn!("sync refused: {} presented a different journal secret than this network's current one ({})", connection.remote_id(), self.journal.network_name());
                         connection.close(VarInt::from(CLOSE_BAD_AUTH), b"bad auth");
                         return Err(AcceptError::from_err(std::io::Error::other(
                             "peer failed journal auth",
