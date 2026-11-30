@@ -385,6 +385,10 @@ impl MobileJournal {
     pub fn lan_found(&self, endpoint_id: String, addrs: Vec<String>) {
         self.node.lan_found(&endpoint_id, &addrs);
     }
+    /// How the system Bonjour layer is doing ("advertising", "browsing", or the error), for the debug report.
+    pub fn lan_status(&self, text: String) {
+        self.node.lan_status(&text);
+    }
     /// The system Bonjour browser lost a peer.
     pub fn lan_lost(&self, endpoint_id: String) {
         self.node.lan_lost(&endpoint_id);
