@@ -531,7 +531,17 @@ impl JournalTicket {
         let bytes = data_encoding::BASE32_NOPAD
             .decode(rest.to_uppercase().as_bytes())
             .context("ticket base32")?;
-        Ok(postcard::from_bytes(&bytes).context("ticket payload")?)
+        if let Ok(t) = postcard::from_bytes::<Self>(&bytes) {
+            return Ok(t);
+        }
+        // a ticket from before the door secret existed: the door secret was the journal secret
+        #[derive(Deserialize)]
+        struct Legacy {
+            secret: [u8; SECRET_LEN],
+            addr: AddrWire,
+        }
+        let old: Legacy = postcard::from_bytes(&bytes).context("ticket payload")?;
+        Ok(Self { secret: old.secret, door: old.secret, addr: old.addr })
     }
 }
 
@@ -2513,6 +2523,18 @@ mod tests {
         let addr = EndpointAddr::new(SecretKey::generate().public())
             .with_ip_addr("127.0.0.1:4242".parse().unwrap());
         let ticket = JournalTicket::new([7u8; SECRET_LEN], [8u8; SECRET_LEN], &addr);
+        // and one made before the door secret existed still reads, with the journal secret as its door
+        #[derive(serde::Serialize)]
+        struct Legacy {
+            secret: [u8; SECRET_LEN],
+            addr: AddrWire,
+        }
+        let legacy = format!(
+            "memorious{}",
+            data_encoding::BASE32_NOPAD.encode(&postcard::to_allocvec(&Legacy { secret: [7u8; SECRET_LEN], addr: AddrWire::from_addr(&addr) }).unwrap()).to_lowercase()
+        );
+        let old = JournalTicket::decode(&legacy).unwrap();
+        assert_eq!((old.secret, old.door), ([7u8; SECRET_LEN], [7u8; SECRET_LEN]));
         let s = ticket.encode();
         assert!(s.starts_with("memorious"));
         let back = JournalTicket::decode(&s).unwrap();
