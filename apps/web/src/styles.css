@@ -317,10 +317,16 @@ a:hover {
   padding: 0 24px calc(48px + env(safe-area-inset-bottom));
 }
 
+/* the pinned capture pill must not cover the last entry */
+.app:has(.capture) {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
+}
+
 .topbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr; /* canvas and trash | wordmark | sync state and settings, as on the iPhone */
   align-items: center;
-  gap: 22px;
+  gap: 12px;
   height: var(--topbar-h);
   padding: 8px 0 0;
   position: sticky;
@@ -329,8 +335,63 @@ a:hover {
   z-index: 5;
 }
 
-.topbar .spacer {
-  flex: 1;
+.topbar-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.topbar-side.end {
+  justify-content: flex-end;
+}
+
+/* a round icon button: line icon, no words */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  color: var(--faint);
+  font-style: normal;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: rgb(255 82 0 / 0.1);
+  color: var(--brand);
+}
+
+.icon-btn.active {
+  background: rgb(255 82 0 / 0.14);
+  color: var(--brand);
+}
+
+/* how in sync we are: the colour says it, and so does the shape (filled / hollow dotted / struck through) */
+.net-glyph {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.net-glyph.green {
+  color: var(--t-lan);
+}
+
+.net-glyph.yellow {
+  color: var(--t-relay);
+}
+
+.net-glyph.red {
+  color: var(--danger);
+}
+
+.net-arrows {
+  animation: pulse 1.2s infinite;
 }
 
 .tab {
@@ -366,14 +427,21 @@ a:hover {
   color: inherit;
 }
 
-/* capture */
+/* capture: one pill pinned to the bottom, as on the iPhone: a + menu (photo, music), the field, and a mic that becomes send once there is
+   something to send (a red stop while recording) */
 .capture {
-  border: 1px solid var(--line-strong);
-  padding: 16px 18px 14px;
-  margin: 8px 0 8px;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 8px 24px calc(10px + env(safe-area-inset-bottom));
+  background: var(--paper);
+  border-top: 1px solid var(--line);
 }
 
-/* media staged by paste, ChatGPT-style tray above the input */
 .capture-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -442,47 +510,120 @@ a:hover {
   pointer-events: none;
 }
 
-.capture-text {
+.capture-pill {
+  position: relative;
   display: flex;
-  gap: 14px;
   align-items: flex-end;
+  gap: 6px;
+  min-height: 46px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 24px;
+  background: var(--paper);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.08);
 }
 
-.capture-text textarea {
+.capture-pill textarea {
   flex: 1;
+  min-width: 0;
   resize: none;
   border: none;
-  padding: 4px 0;
+  background: none;
+  padding: 7px 4px;
   font-size: 18px;
-  line-height: 1.5;
+  line-height: 1.4;
+  max-height: 9rem;
 }
 
-.capture-media {
-  display: flex;
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.capture-media button {
-  font-style: normal;
-  font-size: 14px;
-  padding: 6px 14px;
-  border-color: var(--line-strong);
-  color: var(--faint);
-}
-
-.capture-media button:hover:not(:disabled) {
+.capture-plus,
+.capture-end {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
   background: none;
-  border-color: var(--brand);
   color: var(--brand);
+  font-style: normal;
 }
 
-.capture-media button.recording,
-.capture-media button.recording:hover:not(:disabled) {
-  background: none;
-  border-color: var(--danger);
-  color: var(--danger);
+.capture-plus:hover:not(:disabled),
+.capture-end:hover:not(:disabled) {
+  background: rgb(255 82 0 / 0.1);
+}
+
+.capture-end.send {
+  background: var(--brand);
+  color: var(--paper);
+}
+
+.capture-end.send:hover:not(:disabled) {
+  background: var(--brand);
+  opacity: 0.85;
+}
+
+.capture-end.stop {
+  background: var(--danger);
+  color: #fff;
+}
+
+.capture-end.stop:hover:not(:disabled) {
+  background: var(--danger);
+}
+
+.capture-recording {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 4px;
+  color: var(--faint);
+  font-size: 16px;
+}
+
+.rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--danger);
   animation: pulse 1.2s infinite;
+}
+
+/* the + menu opens upward from the pill */
+.capture-menu {
+  position: absolute;
+  left: 4px;
+  bottom: calc(100% + 8px);
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+
+.capture-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  color: var(--brand);
+  font-size: 16px;
+  font-style: normal;
+  text-align: left;
+}
+
+.capture-menu button:hover:not(:disabled) {
+  background: rgb(255 82 0 / 0.1);
 }
 
 @keyframes pulse {
@@ -1038,12 +1179,12 @@ h2 {
   }
 
   .entry p,
-  .capture-text textarea {
+  .capture-pill textarea {
     font-size: 17px;
   }
 
   .capture {
-    padding: 14px 14px 12px;
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
   }
 
   .polaroid.fanned {
@@ -1095,6 +1236,12 @@ h2 {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.health-glyph {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: 10px;
 }
 
 .health-dot {

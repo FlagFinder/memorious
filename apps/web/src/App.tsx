@@ -9,6 +9,7 @@ import { StatusView } from './views/StatusView'
 import { CanvasView } from './canvas/CanvasView'
 import { Wordmark } from './components/Wordmark'
 import { useAppearance } from './appearance'
+import { Icon, NetworkGlyph, PATHS, healthWords, type Health } from './components/Icons'
 
 export type View = 'stream' | 'trash' | 'status' | 'canvas'
 
@@ -31,6 +32,33 @@ function useScrollingClass(ref: React.RefObject<HTMLElement>) {
   }, [ref])
 }
 
+/** How in sync this device is (the same light as the Peers page), polled while the app is open: for the glyph beside the settings
+ *  gear, which says it without words, as on the iPhone. */
+function useSyncHealth(active: boolean) {
+  const [state, setState] = useState<{ health: Health; moving: 'out' | 'in' | 'both' | null }>({ health: 'green', moving: null })
+  useEffect(() => {
+    if (!active || !api.status) return
+    let stop = false
+    const load = () =>
+      api
+        .status()
+        .then((s) => {
+          if (stop) return
+          const color = (s.health?.color ?? 'green') as Health
+          const syncing = (s.peers ?? []).some((p) => p.syncing)
+          setState({ health: color, moving: syncing ? 'both' : null })
+        })
+        .catch(() => {})
+    load()
+    const t = window.setInterval(load, 8000)
+    return () => {
+      stop = true
+      window.clearInterval(t)
+    }
+  }, [active])
+  return state
+}
+
 /** Browser needs a stored passcode; a host with its own core has nothing to check. */
 const isAuthed = () => !api.needsAuth || getToken() !== null
 
@@ -43,6 +71,7 @@ export function App() {
     api.setup ? 'unknown' : 'ready',
   )
   const [view, setView] = useState<View>('stream')
+  const sync = useSyncHealth(authed && setupState === 'ready')
 
   useEffect(() => {
     api.setup?.state().then(setSetupState)
@@ -100,33 +129,38 @@ export function App() {
   return (
     <div className="app" ref={frame}>
       <header className="topbar">
-        <button
-          className={view === 'stream' ? 'tab home active' : 'tab home'}
-          onClick={() => setView('stream')}
-          title="memorious"
-        >
+        <div className="topbar-side">
+          <button
+            className={view === 'canvas' ? 'icon-btn active' : 'icon-btn'}
+            onClick={() => setView(view === 'canvas' ? 'stream' : 'canvas')}
+            title="canvas"
+            aria-label="canvas"
+          >
+            <Icon d={PATHS.palette} size={22} />
+          </button>
+          <button
+            className={view === 'trash' ? 'icon-btn active' : 'icon-btn'}
+            onClick={() => setView(view === 'trash' ? 'stream' : 'trash')}
+            title="trash"
+            aria-label="trash"
+          >
+            <Icon d={PATHS.trash} size={22} />
+          </button>
+        </div>
+        <button className={view === 'stream' ? 'tab home active' : 'tab home'} onClick={() => setView('stream')} title="memorious" aria-label="memorious">
           <Wordmark className="small" />
         </button>
-        <span className="spacer" />
-        <button
-          className={view === 'canvas' ? 'tab active' : 'tab'}
-          onClick={() => setView(view === 'canvas' ? 'stream' : 'canvas')}
-        >
-          canvas
-        </button>
-        <button
-          className={view === 'trash' ? 'tab active' : 'tab'}
-          onClick={() => setView(view === 'trash' ? 'stream' : 'trash')}
-        >
-          trash
-        </button>
-        <button
-          className={view === 'status' ? 'tab active' : 'tab'}
-          onClick={() => setView(view === 'status' ? 'stream' : 'status')}
-          title="peers, background daemon, and push-to-talk"
-        >
-          status
-        </button>
+        <div className="topbar-side end">
+          <button
+            className={view === 'status' ? 'icon-btn status-btn active' : 'icon-btn status-btn'}
+            onClick={() => setView(view === 'status' ? 'stream' : 'status')}
+            title={healthWords(sync.health)}
+            aria-label={`settings, ${healthWords(sync.health)}`}
+          >
+            <NetworkGlyph health={sync.health} moving={sync.moving} />
+            <Icon d={PATHS.gear} size={22} />
+          </button>
+        </div>
       </header>
       {view === 'stream' && <StreamView />}
       {view === 'trash' && <TrashView />}

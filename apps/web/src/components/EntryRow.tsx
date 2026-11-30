@@ -1,3 +1,4 @@
+import { Icon, PATHS } from './Icons'
 import { useEffect, useRef, useState } from 'react'
 import { Entry, mediaObjectUrl } from '../api'
 import { AudioPlayer } from './AudioPlayer'
@@ -40,13 +41,14 @@ function CopyButton({ text }: { text: string }) {
     <button
       className={copied ? 'ghost copy copied' : 'ghost copy'}
       title="copy text"
+      aria-label="copy text"
       onClick={() => {
         copyText(text)
         setCopied(true)
         setTimeout(() => setCopied(false), 1500)
       }}
     >
-      {copied ? '✓' : '⧉'}
+      <Icon d={copied ? PATHS.check : PATHS.copy} size={16} />
     </button>
   )
 }
@@ -120,8 +122,8 @@ export function EntryRow({
       <span className="actions">
         {copyableOf(entry) && <CopyButton text={copyableOf(entry)!} />}
         {onRedact && (
-          <button className="ghost redact" onClick={() => onRedact(entry)} title="move to trash">
-            ×
+          <button className="ghost redact" onClick={() => onRedact(entry)} title="move to trash" aria-label="move to trash">
+            <Icon d={PATHS.trash} size={16} />
           </button>
         )}
       </span>
@@ -227,8 +229,8 @@ export function AudioRow({
       <span className="actions">
         {copyableOf(entry) && <CopyButton text={copyableOf(entry)!} />}
         {onRedact && (
-          <button className="ghost redact" onClick={() => onRedact(entry)} title="move to trash">
-            ×
+          <button className="ghost redact" onClick={() => onRedact(entry)} title="move to trash" aria-label="move to trash">
+            <Icon d={PATHS.trash} size={16} />
           </button>
         )}
       </span>
