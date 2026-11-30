@@ -98,6 +98,20 @@ impl LanState {
 #[cfg(not(target_os = "ios"))]
 struct DnsSd {
     daemon: mdns_sd::ServiceDaemon,
+    fullname: Option<String>,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Drop for DnsSd {
+    /// Say goodbye on the network, so peers stop offering this device straight away instead of when the record expires.
+    fn drop(&mut self) {
+        if let Some(name) = &self.fullname {
+            if let Ok(done) = self.daemon.unregister(name) {
+                let _ = done.recv_timeout(Duration::from_millis(500));
+            }
+        }
+        let _ = self.daemon.shutdown();
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -116,10 +130,14 @@ impl LanState {
         let instance = instance_name(endpoint_id);
         let host = format!("{instance}.local.");
         let props = [("id", endpoint_id), ("v", "1")];
+        let mut fullname = None;
         match mdns_sd::ServiceInfo::new(SERVICE_TYPE, &instance, &host, "", port, &props[..]) {
             Ok(info) => {
-                if let Err(e) = daemon.register(info.enable_addr_auto()) {
-                    tracing::debug!("DNS-SD register failed: {e}");
+                let info = info.enable_addr_auto();
+                let name = info.get_fullname().to_string();
+                match daemon.register(info) {
+                    Ok(()) => fullname = Some(name),
+                    Err(e) => tracing::debug!("DNS-SD register failed: {e}"),
                 }
             }
             Err(e) => tracing::debug!("DNS-SD service info: {e}"),
@@ -150,13 +168,12 @@ impl LanState {
                 }
             });
         }
-        *self.dns_sd.lock().unwrap() = Some(DnsSd { daemon });
+        *self.dns_sd.lock().unwrap() = Some(DnsSd { daemon, fullname });
     }
 
     pub(super) fn stop_dns_sd(&self) {
-        if let Some(d) = self.dns_sd.lock().unwrap().take() {
-            let _ = d.daemon.shutdown();
-        }
+        // dropping it says goodbye and shuts the daemon down
+        drop(self.dns_sd.lock().unwrap().take());
     }
 
     pub(super) fn dns_sd_running(&self) -> bool {
