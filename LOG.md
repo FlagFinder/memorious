@@ -820,3 +820,8 @@
   whatever the local clock says. An always-on server relays a newer value to the other peers within seconds (`eph_relay`) instead of at the next scheduled sync.
 - **Web canvas:** several browsers share one server (one device to the engine), so a view carries a per-browser `client` id and "mine" is decided from that.
   Phone-sized touch browsers get a pan tool (a finger draws there by default); desktop browsers and iPads do not.
+
+- **Web canvas time range:** the web canvas now shows ink the way the iOS one does: a range of time (default: the last week to now) instead of a list of
+  periods. Ops are filtered by when they were recorded (undo/redo/delete outside the range are ignored), the earlier periods shown are the ones the range
+  reaches, a past end is read-only, and there is a usage graph (ops per day) with two draggable handles, day steps and from/to dates. The range is not
+  remembered; it is shared with the other devices as part of `canvas.view` (`from_ms`/`to_ms`).

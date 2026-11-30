@@ -161,3 +161,40 @@ describe('wiping: a delete op written into an earlier period', () => {
     expect(ids(l)).toEqual(['p'])
   })
 })
+
+describe('time range', () => {
+  const log = () => {
+    const l = new MonthLog('2026-W48', 'me')
+    l.merge([rec('e1', 'me', 1000, { op: 'stroke', tool: 'pen', seed: 1, size: 5, pts: [[0, 0, 0.5, 0]] })])
+    l.merge([rec('e2', 'me', 2000, { op: 'stroke', tool: 'pen', seed: 2, size: 5, pts: [[0, 0, 0.5, 0]] })])
+    l.merge([rec('e3', 'me', 3000, { op: 'stroke', tool: 'pen', seed: 3, size: 5, pts: [[0, 0, 0.5, 0]] })])
+    return l
+  }
+  const seedsOf = (evs: ReturnType<MonthLog['events']>) => evs.filter((e) => e.active !== false && e.type === 'stroke').map((e) => (e.type === 'stroke' ? e.seed : -1))
+
+  test('only the ink recorded in the range is shown, the open end meaning up to now', () => {
+    const l = log()
+    expect(seedsOf(l.eventsInRange(0, Infinity))).toEqual([1, 2, 3])
+    expect(seedsOf(l.eventsInRange(1500, Infinity))).toEqual([2, 3])
+    expect(seedsOf(l.eventsInRange(1500, 2500))).toEqual([2])
+    expect(seedsOf(l.eventsInRange(5000, Infinity))).toEqual([])
+  })
+
+  test('an undo outside the range is ignored, and the result follows new ops', () => {
+    const l = log()
+    l.merge([rec('e4', 'me', 4000, { op: 'undo', target: l.ops.find((o) => o.eid === 'e2')!.cid })])
+    expect(seedsOf(l.eventsInRange(0, Infinity))).toEqual([1, 3]) // the undo is in range: stroke 2 is gone
+    expect(seedsOf(l.eventsInRange(0, 3500))).toEqual([1, 2, 3]) // the undo came later: not part of this picture
+    l.merge([rec('e5', 'me', 5000, { op: 'stroke', tool: 'pen', seed: 9, size: 5, pts: [[0, 0, 0.5, 0]] })])
+    expect(seedsOf(l.eventsInRange(0, Infinity))).toEqual([1, 3, 9]) // the cache is not stale
+  })
+
+  test('undo only reaches what was drawn since the start of the range', () => {
+    const l = new MonthLog('2026-W48', 'me')
+    l.merge([rec('o', 'me', 1000, { op: 'stroke', tool: 'pen', seed: 1, size: 5, pts: [[0, 0, 0.5, 0]] })])
+    expect(l.canUndoSince(500)).toBe(true)
+    expect(l.canUndoSince(1500)).toBe(false)
+    expect(l.undo(1500)).toBeNull()
+    expect(l.undo(500)).not.toBeNull()
+  })
+})

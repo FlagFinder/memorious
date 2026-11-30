@@ -36,7 +36,7 @@ export interface WireRecord {
 }
 
 const KNOWN = new Set(['stroke', 'image', 'move', 'delete', 'undo', 'redo'])
-const isDrawable = (d: OpData) => d.op !== 'undo' && d.op !== 'redo'
+export const isDrawable = (d: OpData) => d.op !== 'undo' && d.op !== 'redo'
 
 const uid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`)
 
@@ -168,35 +168,55 @@ export class MonthLog {
     return this.resolve().events
   }
 
-  private resolve() {
-    if (this.resolved?.v === this.version) return this.resolved
+  private ranged: { v: number; from: number; to: number; events: Ev[] } | null = null
+  /** The events of the ops recorded in `[from, to]` (ms; `to` may be Infinity), resolved on their own: an undo, redo, delete or erase
+   *  outside the range is ignored, as on iOS. Nothing is ever folded away, so any range can be asked for. */
+  eventsInRange(from: number, to: number): Ev[] {
+    if (this.ranged && this.ranged.v === this.version && this.ranged.from === from && this.ranged.to === to) return this.ranged.events
+    const events = MonthLog.resolveOps(this.ops.filter((o) => o.t >= from && o.t <= to)).events
+    this.ranged = { v: this.version, from, to, events }
+    return events
+  }
+
+  private static resolveOps(ops: Op[]): { events: Ev[]; active: Map<string, boolean> } {
     const active = new Map<string, boolean>()
-    for (const o of this.ops) if (isDrawable(o.data)) active.set(o.cid, true)
-    for (const o of this.ops) {
+    for (const o of ops) if (isDrawable(o.data)) active.set(o.cid, true)
+    for (const o of ops) {
       if (o.data.op === 'undo' && active.has(o.data.target)) active.set(o.data.target, false)
       else if (o.data.op === 'redo' && active.has(o.data.target)) active.set(o.data.target, true)
     }
     const events: Ev[] = []
-    for (const o of this.ops) {
+    for (const o of ops) {
       if (!isDrawable(o.data)) continue
       const ev = toEv(o.data, active.get(o.cid) ?? true, o.cid)
       if (ev) events.push(ev)
     }
+    return { events, active }
+  }
+
+  private resolve() {
+    if (this.resolved?.v === this.version) return this.resolved
+    const { events, active } = MonthLog.resolveOps(this.ops)
     this.resolved = { v: this.version, events, active }
     return this.resolved
   }
 
-  private ownActiveDrawables(): Op[] {
+  private ownActiveDrawables(since = 0): Op[] {
     const { active } = this.resolve()
-    return this.ops.filter((o) => o.dev === this.me && isDrawable(o.data) && active.get(o.cid))
+    return this.ops.filter((o) => o.t >= since && o.dev === this.me && isDrawable(o.data) && active.get(o.cid))
+  }
+
+  /** `since`: only what was drawn from that moment on (the start of the range being looked at). */
+  canUndoSince(since: number): boolean {
+    return this.ownActiveDrawables(since).length > 0
   }
 
   get canUndo(): boolean {
     return this.ownActiveDrawables().length > 0
   }
 
-  undo(): Op | null {
-    const last = this.ownActiveDrawables().at(-1)
+  undo(since = 0): Op | null {
+    const last = this.ownActiveDrawables(since).at(-1)
     return last ? this.add({ op: 'undo', target: last.cid }) : null
   }
 

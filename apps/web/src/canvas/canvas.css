@@ -182,8 +182,13 @@
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
 }
 .canvas-pop.options {
-  width: min(280px, calc(100vw - 28px));
+  width: min(300px, calc(100vw - 28px));
+  /* tall now (the time range): scroll inside the space above the toolbar instead of spilling out of it */
+  max-height: calc(100dvh - 58px - 28px - 70px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
+.canvas-range { min-width: 0; }
 .canvas-pop hr,
 .canvas-menu hr {
   width: 100%;
@@ -314,3 +319,16 @@
 .canvas-view.mini-on .canvas-move-marker {
   bottom: calc(max(14px, env(safe-area-inset-bottom)) + 42px + 140px + 8px);
 }
+
+/* the time range of ink shown (RangeControls) */
+.canvas-range { display: grid; gap: 8px; }
+.canvas-usage { position: relative; display: flex; align-items: flex-end; gap: 1px; height: 64px; touch-action: none; cursor: ew-resize; user-select: none; }
+.canvas-usage i { flex: 1 1 0; background: var(--canvas-accent, #ff5200); opacity: 0.12; border-radius: 2px; }
+.canvas-usage i.on { opacity: 0.85; }
+.canvas-usage-sel { position: absolute; top: 0; bottom: 0; background: var(--canvas-accent, #ff5200); opacity: 0.16; pointer-events: none; }
+.canvas-usage-h { position: absolute; top: 0; bottom: 0; width: 4px; margin-left: -2px; background: currentColor; border-radius: 2px; pointer-events: none; text-decoration: none; }
+.canvas-usage-axis { display: flex; justify-content: space-between; font-size: 11px; opacity: 0.65; }
+.canvas-range-steps { display: flex; gap: 8px; }
+.canvas-range-dates { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 13px; }
+.canvas-range-dates label { display: inline-flex; gap: 6px; align-items: center; }
+.canvas-past { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-radius: 99px; font-size: 13px; background: rgba(0,0,0,.62); color: #fff; }

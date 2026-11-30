@@ -5,21 +5,19 @@ import { CanvasData } from './sync'
 import { onAppearanceChange, readAppearance, setAppearance } from '../appearance'
 import { renderSample, type Layers, type Tool, type View } from './ink'
 import { VIEW_KEY, clientId, fromShared, readShared, toShared } from './viewsync'
-import { isMonthKey, loadJSON, monthKey, monthLabel, monthsWithContent, prevMonth, saveJSON } from './store'
+import { loadJSON, monthKey, monthsWithContent, saveJSON } from './store'
+import { isDrawable } from './oplog'
+import { periodSpan, periodsTouching } from './period'
+import { RangeControls, type Range } from './RangeControls'
 import './canvas.css'
 
 const K_TOOLS = 'memorious.canvas.tools'
 const K_LAYERS = 'memorious.canvas.layers'
-const K_MONTHS = 'memorious.canvas.months'
 const K_VIEW = 'memorious.canvas.view'
 const K_TOUCH = 'memorious.canvas.touch'
 const K_MINI = 'memorious.canvas.minimap'
 const K_DIM = 'memorious.canvas.dim' // 'off' = earlier periods at full brightness; anything else = dimmed
 
-interface MonthPrefs {
-  visible: string[]
-  extra: string[]
-}
 
 const isDraw = (t: UiTool): t is Tool => t === 'pencil' || t === 'pen' || t === 'eraser'
 const isDark = () => {
@@ -72,7 +70,8 @@ function PenIcon({ size = 20 }: { size?: number }) {
  *  desktop browsers pan with the right button or space, and an iPad pans with a finger while the pencil draws. */
 const isPhone = () => {
   const ipad = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  return !ipad && window.matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600
+  const touch = window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 || /iPhone|Android.+Mobile/.test(navigator.userAgent)
+  return !ipad && touch && Math.min(screen.width, screen.height) < 600
 }
 const TOOLS: UiTool[] = isPhone() ? ['pencil', 'pen', 'eraser', 'lasso', 'rect', 'timeline', 'pan'] : ['pencil', 'pen', 'eraser', 'lasso', 'rect', 'timeline']
 /** One key per tool (shown in the tool list and the tooltips). Undo/redo are the usual Cmd/Ctrl+Z / Shift+Z. With a selection: C duplicates, Q deletes. */
@@ -189,7 +188,6 @@ export function CanvasView() {
   const file = useRef<HTMLInputElement>(null)
   const ctl = useRef<CanvasController | null>(null)
   const now = useMemo(() => monthKey(), [])
-  const prev = useMemo(() => prevMonth(now), [now])
 
   const [tool, setToolState] = useState<UiTool>('pencil')
   const [prevTool, setPrevTool] = useState<UiTool | null>(null)
@@ -211,15 +209,16 @@ export function CanvasView() {
     return Object.fromEntries((Object.keys(DEFAULT_SETTINGS) as Tool[]).map((t) => [t, { ...DEFAULT_SETTINGS[t], ...saved[t] }])) as Settings
   })
   const [layers, setLayers] = useState<Layers>(() => loadJSON(K_LAYERS, { pencil: true, pen: true, image: true }))
-  const [prefs, setPrefs] = useState<MonthPrefs>(() => loadJSON(K_MONTHS, { visible: [prev], extra: [] }))
+  // the time range of ink shown (not remembered: it starts at the last week, live, like the iOS canvas)
+  const [range, setRange] = useState<Range>(() => ({ from: CanvasController.defaultFrom(), to: Infinity }))
+  const dataRef = useRef<CanvasData | null>(null)
   const [floating, setFloating] = useState(false)
   const [tick, setTick] = useState(0)
   const [remote, setRemote] = useState<string[]>([])
 
   // What I am looking at (window, zoom, layers, earlier periods) follows me to my other devices: ephemeral shared state, not history.
   const shared = useRef({ lastAt: 0, applying: false, touched: 0, timer: 0 })
-  const liveState = useRef({ layers, dim, hide: hideCur, months: prefs.visible })
-  liveState.current = { layers, dim, hide: hideCur, months: prefs.visible }
+  const liveState = useRef<{ layers: Layers; dim: boolean; hide: boolean; months: string[]; range: Range }>({ layers, dim, hide: hideCur, months: [], range })
   const publishRef = useRef<(force?: boolean) => void>(() => {})
   // `force`: an explicit choice (a layer toggle). Otherwise only while I am actually using this canvas: opening it must not publish
   // what this device last had over a newer view from another one.
@@ -236,7 +235,7 @@ export function CanvasView() {
       const hh = h.clientHeight
       if (!w || !hh) return
       void eph
-        .put(VIEW_KEY, { ...toShared(c.view, w, hh, liveState.current), client: clientId() })
+        .put(VIEW_KEY, { ...toShared(c.view, w, hh, liveState.current), client: clientId(), from_ms: liveState.current.range.from, to_ms: Number.isFinite(liveState.current.range.to) ? liveState.current.range.to : null })
         .then((it) => {
           shared.current.lastAt = Math.max(shared.current.lastAt, it.at_ms)
         })
@@ -248,6 +247,7 @@ export function CanvasView() {
   useEffect(() => {
     let c: CanvasController | null = null
     const data = new CanvasData(api.ink, (m) => c?.remoteChanged(m))
+    dataRef.current = data
     const refreshMonths = () => void data.remoteMonths().then(setRemote)
     refreshMonths()
     const monthsTimer = window.setInterval(refreshMonths, 30000)
@@ -276,7 +276,6 @@ export function CanvasView() {
     )
     ctl.current = c
     c.layers = layers
-    c.setVisibleMonths(prefs.visible)
     c.setMinimap(mini)
     c.setDim(dim)
     c.setTool('pencil')
@@ -285,17 +284,50 @@ export function CanvasView() {
       window.clearInterval(monthsTimer)
       c?.dispose()
       data.dispose()
+      dataRef.current = null
       ctl.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const months = useMemo(() => {
-    const all = new Set([now, prev, ...monthsWithContent(), ...remote, ...prefs.extra])
-    return [...all].sort().reverse()
-    // tick: a stroke may have made the current month non-empty
+  // every period this device knows of, and the earlier ones the range reaches (the one being drawn on is always shown)
+  const known = useMemo(() => {
+    const all = new Set([now, ...monthsWithContent(), ...remote])
+    return [...all].sort()
+    // tick: a stroke may have made the current period non-empty
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [now, prev, prefs.extra, remote, tick])
+  }, [now, remote, tick])
+  const shownMonths = useMemo(() => periodsTouching(known, range.from, range.to).filter((m) => m !== now), [known, range, now])
+  useEffect(() => {
+    const c = ctl.current
+    if (!c) return
+    c.setRange(range.from, range.to)
+    c.setVisibleMonths(shownMonths)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range, shownMonths])
+  liveState.current = { layers, dim, hide: hideCur, months: shownMonths, range }
+  /** Drawing ops per day over the last `days` days, oldest first; also keeps the periods under the graph loading. */
+  const usage = useCallback(
+    (days: number) => {
+      const d = dataRef.current
+      const startOfDay = new Date()
+      startOfDay.setHours(0, 0, 0, 0)
+      const start = startOfDay.getTime() - (days - 1) * 86_400_000
+      const counts = new Array<number>(days).fill(0)
+      if (!d) return counts
+      const span = periodsTouching(known, start, Infinity)
+      d.watch([...new Set([...span, ...shownMonths])], now)
+      for (const m of span) {
+        for (const o of d.log(m).ops) {
+          if (!isDrawable(o.data) || o.t < start) continue
+          const i = Math.floor((o.t - start) / 86_400_000)
+          if (i >= 0 && i < days) counts[i]++
+        }
+      }
+      return counts
+    },
+    [known, shownMonths, now],
+  )
 
   useEffect(() => {
     const f = () => setDark(isDark())
@@ -324,23 +356,6 @@ export function CanvasView() {
     ctl.current?.setLayers(next)
     publishRef.current(true)
   }
-  const toggleMonth = (m: string) => {
-    const visible = prefs.visible.includes(m) ? prefs.visible.filter((x) => x !== m) : [...prefs.visible, m]
-    const next = { ...prefs, visible }
-    setPrefs(next)
-    saveJSON(K_MONTHS, next)
-    ctl.current?.setVisibleMonths(visible)
-    publishRef.current(true)
-  }
-  const addMonth = (m: string) => {
-    if (!isMonthKey(m) || m === now) return
-    const next = { extra: [...new Set([...prefs.extra, m])], visible: [...new Set([...prefs.visible, m])] }
-    setPrefs(next)
-    saveJSON(K_MONTHS, next)
-    ctl.current?.setVisibleMonths(next.visible)
-    publishRef.current(true)
-  }
-
   // take up a view another device published, when it is newer than anything I did and I am not in the middle of using this one
   useEffect(() => {
     const eph = api.ephemeral
@@ -370,13 +385,12 @@ export function CanvasView() {
       c.setDim(v.dim)
       setHideCur(v.hide)
       c.setHideCurrent(v.hide)
-      const visible = v.months.filter((m) => isMonthKey(m) && m !== now)
-      setPrefs((cur) => {
-        const next = { extra: [...new Set([...cur.extra, ...visible])], visible }
-        saveJSON(K_MONTHS, next)
-        return next
-      })
-      c.setVisibleMonths(visible)
+      // the range: from a device that has one (iOS, this canvas); else the earliest period it shows
+      if (v.from_ms != null) setRange({ from: v.from_ms, to: v.to_ms ?? Infinity })
+      else if (v.months.length) {
+        const first = periodSpan([...v.months].sort()[0])
+        if (first) setRange({ from: first.start, to: Infinity })
+      }
       c.rebuild()
       // the view's own debounced save fires about 400 ms from now: it must not republish what was just taken up
       window.setTimeout(() => (shared.current.applying = false), 900)
@@ -463,6 +477,10 @@ export function CanvasView() {
       </button>
     </div>
   )
+  const changeRange = (r: Range) => {
+    setRange(r)
+    publishRef.current(true)
+  }
   const toggleHideCurrent = () => {
     const next = !hideCur
     setHideCur(next)
@@ -571,27 +589,21 @@ export function CanvasView() {
           <hr />
           {layerChecks}
           <hr />
-          <div className="canvas-checks">
-            {months.map((m) => (
-              <label key={m} className="canvas-check">
-                <input type="checkbox" checked={m === now ? !hideCur : prefs.visible.includes(m)} onChange={() => (m === now ? toggleHideCurrent() : toggleMonth(m))} />
-                {monthLabel(m)}
-              </label>
-            ))}
-            {/* the real month input sits invisibly over this label, so tapping "other…" opens the native picker everywhere */}
-            <label className="canvas-btn canvas-other">
-              other…
-              <input
-                type="month"
-                aria-label="other month"
-                max={now}
-                onChange={(e) => {
-                  addMonth(e.target.value)
-                  e.target.value = ''
-                }}
-              />
-            </label>
-          </div>
+          <label className="canvas-check">
+            <input type="checkbox" checked={hideCur} onChange={toggleHideCurrent} />
+            hide this period
+          </label>
+          <hr />
+          <RangeControls range={range} onRange={changeRange} usage={usage} />
+        </div>
+      )}
+
+      {Number.isFinite(range.to) && (
+        <div className="canvas-past">
+          looking at the past · nothing can be drawn
+          <button className="canvas-btn" onClick={() => changeRange({ from: range.from, to: Infinity })}>
+            back to now
+          </button>
         </div>
       )}
 
