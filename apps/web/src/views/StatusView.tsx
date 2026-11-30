@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, RetentionView, ArchiveExport, ArchiveOptions, AgentKey, DownloadFile, ExportReport, NetConfig, PeerBuild, PeerHistory, Knock, PeerInfo, PeerPing, Status, BlobAccountItem, HolderState, GcBound } from '../api'
 import { agoLabel, edgeKind } from '../components/PeerMap'
+import { NetworkGlyph, type Health } from '../components/Icons'
 import { PeerCards } from '../components/PeerCards'
 import { Appearance, onAppearanceChange, readAppearance, setAppearance } from '../appearance'
 
@@ -1044,7 +1045,7 @@ export function StatusView() {
       <h2>
         peers
         {health && (
-          <span className={`health-dot ${health.color}`} title={
+          <span className="health-glyph" title={
             health.color === 'green' ? (
               health.required_peers === 0 && health.peers > 0 ? 'no peer is required' : 'every required peer holds everything'
             ) :
@@ -1054,7 +1055,9 @@ export function StatusView() {
                 : 'local entries not yet picked up by any peer'
             ) :
             'a required peer has been out of touch for 48h+'
-          } />
+          }>
+            <NetworkGlyph health={health.color as Health} />
+          </span>
         )}
       </h2>
 

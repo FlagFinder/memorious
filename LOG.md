@@ -825,3 +825,8 @@
   periods. Ops are filtered by when they were recorded (undo/redo/delete outside the range are ignored), the earlier periods shown are the ones the range
   reaches, a past end is read-only, and there is a usage graph (ops per day) with two draggable handles, day steps and from/to dates. The range is not
   remembered; it is shared with the other devices as part of `canvas.view` (`from_ms`/`to_ms`).
+
+- **Web client matches the phone's layout (2026-11-30):** the header is canvas and trash (icons) | wordmark | sync state and settings; the sync state is a network
+  glyph that says it without words, in colour and shape (filled = in sync, hollow and dotted = pending, struck through = no peer reachable, arrows while events
+  move), polled from the same health light as the Peers page. Capture is one pill pinned to the bottom: a + menu (photo, music), the field, and a mic that becomes
+  send once there is something to send (a red stop while recording). Words on buttons became line icons, with accessible labels.

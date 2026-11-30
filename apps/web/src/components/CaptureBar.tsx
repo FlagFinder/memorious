@@ -1,6 +1,7 @@
-import { ClipboardEvent, FormEvent, useRef, useState } from 'react'
+import { ClipboardEvent, FormEvent, useEffect, useRef, useState } from 'react'
 import { api, Entry } from '../api'
 import type { AudioKind } from '../api/types'
+import { Icon, PATHS } from './Icons'
 
 /** Media staged in the capture bar (pasted) before submit, ChatGPT-style. */
 interface Pending {
@@ -41,6 +42,7 @@ export function CaptureBar({ onCaptured }: { onCaptured: (e: Entry) => void }) {
   const [busy, setBusy] = useState(false)
   const [recording, setRecording] = useState<AudioKind | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [menu, setMenu] = useState(false) // the + menu: photo, music
   const fileInput = useRef<HTMLInputElement>(null)
   const recorder = useRef<MediaRecorder | null>(null)
   const chunks = useRef<Blob[]>([])
@@ -178,6 +180,23 @@ export function CaptureBar({ onCaptured }: { onCaptured: (e: Entry) => void }) {
     }
   }
 
+  const canSend = text.trim() !== '' || pending.length > 0
+
+  // the + menu closes on any press outside it, or Escape
+  useEffect(() => {
+    if (!menu) return
+    const close = (e: Event) => {
+      if (!(e.target as HTMLElement).closest?.('.capture-menu, .capture-plus')) setMenu(false)
+    }
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(false)
+    window.addEventListener('pointerdown', close, true)
+    window.addEventListener('keydown', esc)
+    return () => {
+      window.removeEventListener('pointerdown', close, true)
+      window.removeEventListener('keydown', esc)
+    }
+  }, [menu])
+
   return (
     <div className="capture">
       {pending.length > 0 && (
@@ -192,40 +211,47 @@ export function CaptureBar({ onCaptured }: { onCaptured: (e: Entry) => void }) {
                 </>
               )}
               {item.kind === 'audio' && <span className="attach-audio">♪ {item.name}</span>}
-              <button
-                type="button"
-                className="rm"
-                onClick={() => unstage(item)}
-                title="remove"
-              >
+              <button type="button" className="rm" onClick={() => unstage(item)} title="remove" aria-label="remove">
                 ×
               </button>
             </span>
           ))}
         </div>
       )}
-      <form onSubmit={submit} className="capture-text">
-        <textarea
-          placeholder="what's happening?"
-          value={text}
-          rows={text.includes('\n') ? 4 : 1}
-          onChange={(e) => setText(e.target.value)}
-          onPaste={onPaste}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              submit(e)
-            }
-          }}
-        />
-        <button type="submit" disabled={busy || (text.trim() === '' && pending.length === 0)}>
-          add
+      {error && <p className="error">{error}</p>}
+      <form onSubmit={submit} className="capture-pill">
+        <button type="button" className="capture-plus" aria-label="add photo or music" aria-expanded={menu} onClick={() => setMenu(!menu)} disabled={!!recording}>
+          <Icon d={PATHS.plus} size={20} />
         </button>
-      </form>
-      <div className="capture-media">
-        <button type="button" onClick={() => fileInput.current?.click()} disabled={busy}>
-          photo
-        </button>
+        {menu && (
+          <div className="capture-menu" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(false)
+                fileInput.current?.click()
+              }}
+              disabled={busy}
+            >
+              <Icon d={PATHS.camera} size={18} />
+              photo
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(false)
+                void toggleRecording('music')
+              }}
+              disabled={busy}
+              title="music: clean recording, kept as is"
+            >
+              <Icon d={PATHS.music} size={18} />
+              music
+            </button>
+          </div>
+        )}
         <input
           ref={fileInput}
           type="file"
@@ -235,26 +261,48 @@ export function CaptureBar({ onCaptured }: { onCaptured: (e: Entry) => void }) {
           hidden
           onChange={(e) => onPhotoPicked(e.target.files)}
         />
-        <button
-          type="button"
-          className={recording === 'voice' ? 'recording' : ''}
-          onClick={() => toggleRecording('voice')}
-          disabled={(busy && !recording) || recording === 'music'}
-          title="voice note: transcribed, audio pruned later"
-        >
-          {recording === 'voice' ? '■ stop' : '● rec'}
-        </button>
-        <button
-          type="button"
-          className={recording === 'music' ? 'recording' : ''}
-          onClick={() => toggleRecording('music')}
-          disabled={(busy && !recording) || recording === 'voice'}
-          title="music: clean recording, kept as is"
-        >
-          {recording === 'music' ? '■ stop' : '♪ rec'}
-        </button>
-      </div>
-      {error && <p className="error">{error}</p>}
+        {recording ? (
+          <span className="capture-recording" aria-live="polite">
+            {recording === 'music' && <Icon d={PATHS.music} size={16} />}
+            <i className="rec-dot" />
+            {recording === 'music' ? 'recording music…' : 'recording…'}
+          </span>
+        ) : (
+          <textarea
+            placeholder="what's happening?"
+            value={text}
+            rows={text.includes('\n') ? 4 : 1}
+            onChange={(e) => setText(e.target.value)}
+            onPaste={onPaste}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                submit(e)
+              }
+            }}
+          />
+        )}
+        {recording ? (
+          <button type="button" className="capture-end stop" onClick={() => toggleRecording(recording)} aria-label="stop recording" title="stop">
+            <Icon d="M7 7h10v10H7z" size={14} fill />
+          </button>
+        ) : canSend ? (
+          <button type="submit" className="capture-end send" disabled={busy} aria-label="add" title="add">
+            <Icon d={PATHS.arrowUp} size={17} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="capture-end"
+            onClick={() => toggleRecording('voice')}
+            disabled={busy}
+            aria-label="record a voice note"
+            title="voice note: transcribed, audio pruned later"
+          >
+            <Icon d={PATHS.mic} size={20} />
+          </button>
+        )}
+      </form>
     </div>
   )
 }
