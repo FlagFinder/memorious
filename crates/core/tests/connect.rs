@@ -68,3 +68,25 @@ async fn the_probe_names_what_each_channel_found_and_what_reached_the_peer() {
     assert!(gone.summary.starts_with("No channel reached"));
     a.shutdown().await;
 }
+
+#[test]
+fn the_default_relays_are_ours_first_then_all_of_n0s() {
+    let map = memorious_core::node::default_relay_map().unwrap();
+    let urls: Vec<String> = map.urls::<Vec<_>>().iter().map(|u| u.to_string()).collect();
+    assert!(urls.iter().any(|u| u.starts_with("https://relay.ponelat.com")), "{urls:?}");
+    assert!(urls.len() >= 3, "ours plus n0's: {urls:?}");
+    let n0 = iroh::endpoint::default_relay_mode().relay_map();
+    for u in n0.urls::<Vec<_>>() {
+        assert!(map.contains(&u), "n0 relay {u} is in the default map");
+    }
+}
+
+#[tokio::test]
+async fn n0_only_is_a_mode_and_validates() {
+    let dir = tempdir().unwrap();
+    let j = Journal::init(&dir.path().join("j"), "pw").unwrap();
+    let cfg = NetConfig { relay_mode: "n0".into(), relay_urls: vec![], public_lookup: true, local_discovery: true };
+    j.set_net_config(&cfg).unwrap();
+    assert_eq!(j.net_config().relay_mode, "n0");
+    assert_eq!(NetConfig::default().relay_mode, "default");
+}

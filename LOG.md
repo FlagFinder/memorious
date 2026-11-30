@@ -784,3 +784,7 @@
 - Every dial leaves a per-peer report (which channels, what each did); a peer that synced has the address that actually carried it remembered.
 - `Node::probe_peer` / `POST /api/peers/probe` is the verbose version for a debug screen: each channel on its own, what it found and whether it
   connected, plus what is on file and the last real dials. `NetConfig.local_discovery` (default on) turns mDNS off.
+
+- **Relays:** the default relay mode is now Memorious's own relay first, then all of n0's (`node::default_relay_map`), so a device can reach a
+  peer homed on any of them. `"n0"` is n0's relays only; `"custom"` stays a strict list; `"disabled"` is direct only. The home relay is
+  whichever answers nearest, so "first" is the list's priority, not a guarantee.
