@@ -330,6 +330,9 @@ enum Msg {
         /// The sender's network name (see `Journal::network_name`). Optional for wire compat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         network: Option<String>,
+        /// `Some(true)`: the sender can exchange ephemeral state on a second stream after the sync (`ephemeral.rs`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        eph: Option<bool>,
     },
     HelloAck {
         heads: Heads,
@@ -343,7 +346,11 @@ enum Msg {
         alive: Option<crate::alive::Slots>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         network: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        eph: Option<bool>,
     },
+    /// Ephemeral state, on the second stream only (`ephemeral.rs`): what the sender holds.
+    Ephemeral { items: Vec<crate::ephemeral::EphItem> },
     Event(Event),
     EndEvents,
     Done,
@@ -1207,6 +1214,11 @@ impl Node {
         &self.journal
     }
 
+    /// Write ephemeral shared state (see `ephemeral.rs`): kept in step with the other peers, never part of the event log.
+    pub fn eph_set(&self, key: &str, value: serde_json::Value) -> Result<crate::ephemeral::EphItem> {
+        self.journal.eph_set(key, value)
+    }
+
     /// Rotate the network: a new door secret and a new endpoint key for every device that stays (this one included), none of it given
     /// to anyone who is not listed. Devices that are offline keep their old endpoint until they hear, and are dialled there meanwhile.
     pub async fn rotate_network(&self) -> Result<usize> {
@@ -1685,13 +1697,16 @@ impl Node {
                 alive: self.journal.alive_self().ok(),
                 handover: self.journal.handover_for(self.ep().id().as_bytes()),
                 network: Some(self.journal.network_name()),
+                eph: Some(true),
             },
         )
         .await?;
 
+        let mut peer_eph = false;
         let first = read_msg(&mut recv).await;
         let (peer_heads, peer_device, peer_media, peer_receive, peer_alive) = match first {
-            Ok(Some(Msg::HelloAck { heads, device, media, receive, alive, network, .. })) => {
+            Ok(Some(Msg::HelloAck { heads, device, media, receive, alive, network, eph, .. })) => {
+                peer_eph = eph == Some(true);
                 if let Some(n) = &network {
                     let _ = self.journal.store.meta_set(&format!("peer_network:{}", addr.id), n.as_bytes());
                 }
@@ -1751,6 +1766,10 @@ impl Node {
             other => bail!("protocol violation: expected Done, got {other:?}"),
         }
 
+        // ephemeral state (canvas view and the like) rides on a second stream, after the sync, and only with a peer that said it can
+        if peer_eph {
+            let _ = tokio::time::timeout(Duration::from_secs(4), self.eph_exchange_dial(&conn)).await;
+        }
         conn.close(VarInt::from(0u32), b"done");
         // We dial only addresses that came out of a pairing ticket (fresh or
         // remembered) — that's how this peer was discovered.
@@ -2418,6 +2437,32 @@ impl Drop for Node {
     }
 }
 
+impl Node {
+    /// The dialing side of the ephemeral exchange: send what we hold, take in what the peer holds.
+    async fn eph_exchange_dial(&self, conn: &Connection) -> Result<()> {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        write_msg(&mut send, &Msg::Ephemeral { items: self.journal.eph_all()? }).await?;
+        send.finish()?;
+        if let Some(Msg::Ephemeral { items }) = read_msg(&mut recv).await? {
+            self.journal.eph_merge(items)?;
+        }
+        Ok(())
+    }
+}
+
+impl SyncProto {
+    /// The answering side: the dialer opens a second stream with what it holds; keep what is newer and answer with what we now hold.
+    async fn eph_serve(&self, connection: &Connection) -> Result<()> {
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        if let Some(Msg::Ephemeral { items }) = read_msg(&mut recv).await? {
+            self.journal.eph_merge(items)?;
+        }
+        write_msg(&mut send, &Msg::Ephemeral { items: self.journal.eph_all()? }).await?;
+        send.finish()?;
+        Ok(())
+    }
+}
+
 /// Hashes the GC must keep: everything the log references minus what this
 /// device's retention policy lets go. The policy itself is `retention.rs`.
 fn live_blob_hashes(journal: &Journal) -> Result<Vec<Hash>> {
@@ -2523,9 +2568,11 @@ impl ProtocolHandler for SyncProto {
         }
         let (mut send, mut recv) = connection.accept_bi().await?;
 
+        let mut initiator_eph = false;
         let (heads, initiator_addr, initiator_device, initiator_media, initiator_receive, initiator_alive) =
             match read_msg(&mut recv).await.map_err(acc)? {
-                Some(Msg::Hello { auth, heads, addr, device, media, receive, alive, handover, network, .. }) => {
+                Some(Msg::Hello { auth, heads, addr, device, media, receive, alive, handover, network, eph, .. }) => {
+                    initiator_eph = eph == Some(true);
                     if let Some(n) = &network {
                         let _ = self.journal.store.meta_set(&format!("peer_network:{}", connection.remote_id()), n.as_bytes());
                     }
@@ -2569,6 +2616,7 @@ impl ProtocolHandler for SyncProto {
                 receive: self.journal.is_write_only().map_err(acc)?.then_some(false),
                 alive: { let _ = self.journal.touch_alive(unix_now_ms()); self.journal.alive_self().ok() },
                 network: Some(self.journal.network_name()),
+                eph: Some(true),
             },
         )
         .await
@@ -2637,6 +2685,10 @@ impl ProtocolHandler for SyncProto {
                 .journal
                 .store
                 .meta_set(&format!("peer_addr:{}", connection.remote_id()), &json);
+        }
+
+        if initiator_eph {
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.eph_serve(&connection)).await;
         }
 
         // Pull blobs we now reference but don't hold, dialing back the initiator.

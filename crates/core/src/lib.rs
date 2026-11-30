@@ -3,6 +3,7 @@ pub mod alive;
 pub mod api_json;
 pub mod crypto;
 pub mod enrich;
+pub mod ephemeral;
 pub mod event;
 pub mod canvas_fold;
 pub mod export_archive;

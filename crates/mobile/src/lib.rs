@@ -32,6 +32,10 @@ impl From<anyhow::Error> for JournalError {
 
 type Result<T> = std::result::Result<T, JournalError>;
 
+fn eph_item_json(i: &memorious_core::ephemeral::EphItem, me: &str) -> serde_json::Value {
+    serde_json::json!({ "key": i.key, "device": i.device, "at_ms": i.at_ms, "value": i.value, "mine": i.device == me })
+}
+
 fn rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
@@ -374,6 +378,23 @@ impl MobileJournal {
     pub fn reject_knock(&self, endpoint_id: String) -> Result<()> {
         self.node.reject_knock(&endpoint_id)?;
         Ok(())
+    }
+    /// Write ephemeral shared state (`ephemeral.rs`): a JSON value under a key such as `canvas.view`, kept in step with the other peers and
+    /// never part of the event log. Returns the item as JSON: `{key, device, at_ms, value, mine}`.
+    pub fn eph_set_json(&self, key: String, value_json: String) -> Result<String> {
+        let value: serde_json::Value = serde_json::from_str(&value_json).map_err(anyhow::Error::from)?;
+        let item = self.node.eph_set(&key, value)?;
+        Ok(eph_item_json(&item, self.node.journal().device_id()).to_string())
+    }
+    /// One ephemeral key as `{key, device, at_ms, value, mine}`, or `null`.
+    pub fn eph_get_json(&self, key: String) -> Result<String> {
+        let me = self.node.journal().device_id().to_string();
+        let item = self.node.journal().eph_get(&key)?;
+        Ok(item.map(|i| eph_item_json(&i, &me)).unwrap_or(serde_json::Value::Null).to_string())
+    }
+    /// Push ephemeral state to every known peer now: an events-only sync, no media (blocking, bounded; call off the main thread).
+    pub fn eph_push(&self) {
+        let _ = rt().block_on(self.node.ping_peers(memorious_core::node::REACH_BUDGET));
     }
     /// What this device should advertise on the local network (Bonjour service `_memorious._udp`): `{enabled, service, instance, port, txt}`,
     /// or `null` while the endpoint has no bound port. The iOS app registers it with the system and re-reads it now and then (the

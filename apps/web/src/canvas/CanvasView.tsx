@@ -4,6 +4,7 @@ import { CanvasController, DEFAULT_SETTINGS, type Settings, type UiTool } from '
 import { CanvasData } from './sync'
 import { onAppearanceChange, readAppearance, setAppearance } from '../appearance'
 import { renderSample, type Layers, type Tool, type View } from './ink'
+import { VIEW_KEY, fromShared, readShared, toShared } from './viewsync'
 import { isMonthKey, loadJSON, monthKey, monthLabel, monthsWithContent, prevMonth, saveJSON } from './store'
 import './canvas.css'
 
@@ -208,6 +209,34 @@ export function CanvasView() {
   const [tick, setTick] = useState(0)
   const [remote, setRemote] = useState<string[]>([])
 
+  // What I am looking at (window, zoom, layers, earlier periods) follows me to my other devices: ephemeral shared state, not history.
+  const shared = useRef({ lastAt: 0, applying: false, touched: 0, timer: 0 })
+  const liveState = useRef({ layers, dim, hide: hideCur, months: prefs.visible })
+  liveState.current = { layers, dim, hide: hideCur, months: prefs.visible }
+  const publishRef = useRef<(force?: boolean) => void>(() => {})
+  // `force`: an explicit choice (a layer toggle). Otherwise only while I am actually using this canvas: opening it must not publish
+  // what this device last had over a newer view from another one.
+  publishRef.current = (force = false) => {
+    const eph = api.ephemeral
+    const c = ctl.current
+    const h = host.current
+    if (!eph || !c || !h || shared.current.applying) return
+    if (!force && Date.now() - shared.current.touched > 5000) return
+    window.clearTimeout(shared.current.timer)
+    shared.current.timer = window.setTimeout(() => {
+      if (shared.current.applying) return
+      const w = h.clientWidth
+      const hh = h.clientHeight
+      if (!w || !hh) return
+      void eph
+        .put(VIEW_KEY, toShared(c.view, w, hh, liveState.current))
+        .then((it) => {
+          shared.current.lastAt = Math.max(shared.current.lastAt, it.at_ms)
+        })
+        .catch(() => {})
+    }, 600)
+  }
+
   // controller lifetime = view lifetime
   useEffect(() => {
     let c: CanvasController | null = null
@@ -221,6 +250,7 @@ export function CanvasView() {
         onChange: () => {
           setTick((t) => t + 1)
           if (c) saveJSON(K_VIEW, c.view)
+          publishRef.current()
         },
         onFloating: setFloating,
         onTool: (t, prev) => {
@@ -285,6 +315,7 @@ export function CanvasView() {
     setLayers(next)
     saveJSON(K_LAYERS, next)
     ctl.current?.setLayers(next)
+    publishRef.current(true)
   }
   const toggleMonth = (m: string) => {
     const visible = prefs.visible.includes(m) ? prefs.visible.filter((x) => x !== m) : [...prefs.visible, m]
@@ -292,6 +323,7 @@ export function CanvasView() {
     setPrefs(next)
     saveJSON(K_MONTHS, next)
     ctl.current?.setVisibleMonths(visible)
+    publishRef.current(true)
   }
   const addMonth = (m: string) => {
     if (!isMonthKey(m) || m === now) return
@@ -299,7 +331,60 @@ export function CanvasView() {
     setPrefs(next)
     saveJSON(K_MONTHS, next)
     ctl.current?.setVisibleMonths(next.visible)
+    publishRef.current(true)
   }
+
+  // take up a view another device published, when it is newer than anything I did and I am not in the middle of using this one
+  useEffect(() => {
+    const eph = api.ephemeral
+    if (!eph) return
+    const touch = () => (shared.current.touched = Date.now())
+    const h = host.current
+    h?.addEventListener('pointerdown', touch)
+    h?.addEventListener('wheel', touch, { passive: true })
+    const apply = async () => {
+      const c = ctl.current
+      const el = host.current
+      if (!c || !el || document.hidden || shared.current.applying) return
+      if (Date.now() - shared.current.touched < 4000) return
+      const item = await eph.get(VIEW_KEY).catch(() => null)
+      if (!item || item.mine || item.at_ms <= shared.current.lastAt) return
+      const v = readShared(item)
+      if (!v) return
+      shared.current.applying = true
+      shared.current.lastAt = item.at_ms
+      c.view = fromShared(v, el.clientWidth, el.clientHeight)
+      setLayers(v.layers)
+      saveJSON(K_LAYERS, v.layers)
+      c.setLayers(v.layers)
+      setDim(v.dim)
+      localStorage.setItem(K_DIM, v.dim ? 'on' : 'off')
+      c.setDim(v.dim)
+      setHideCur(v.hide)
+      c.setHideCurrent(v.hide)
+      const visible = v.months.filter((m) => isMonthKey(m) && m !== now)
+      setPrefs((cur) => {
+        const next = { extra: [...new Set([...cur.extra, ...visible])], visible }
+        saveJSON(K_MONTHS, next)
+        return next
+      })
+      c.setVisibleMonths(visible)
+      c.rebuild()
+      // the view's own debounced save fires about 400 ms from now: it must not republish what was just taken up
+      window.setTimeout(() => (shared.current.applying = false), 900)
+    }
+    void apply()
+    const t = window.setInterval(() => void apply(), 3000)
+    const vis = () => !document.hidden && void apply()
+    document.addEventListener('visibilitychange', vis)
+    return () => {
+      window.clearInterval(t)
+      document.removeEventListener('visibilitychange', vis)
+      h?.removeEventListener('pointerdown', touch)
+      h?.removeEventListener('wheel', touch)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // close the popovers on any outside press / Escape
   useEffect(() => {
@@ -374,12 +459,14 @@ export function CanvasView() {
     const next = !hideCur
     setHideCur(next)
     ctl.current?.setHideCurrent(next)
+    publishRef.current(true)
   }
   const toggleDim = () => {
     const next = !dim
     setDim(next)
     localStorage.setItem(K_DIM, next ? 'on' : 'off')
     ctl.current?.setDim(next)
+    publishRef.current(true)
   }
   const toggleMini = () => {
     const next = !mini

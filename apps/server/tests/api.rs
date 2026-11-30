@@ -1216,3 +1216,41 @@ async fn media_accounting_gc_and_retire_over_http() {
     let v = body_json(post("/api/devices/retire", body).await.unwrap()).await;
     assert_eq!(v["new"], true);
 }
+
+#[tokio::test]
+async fn ephemeral_state_is_written_read_and_kept_out_of_the_event_log() {
+    let (_dir, state) = test_state().await;
+    let heads = state.node.journal().store.heads().unwrap();
+    let router = app(wrap(state.clone()), None);
+
+    let put = router
+        .clone()
+        .oneshot(
+            authed(Request::builder().method("PUT").uri("/api/ephemeral/canvas.view"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"cx":10.5,"cy":-3,"z":2,"layers":{"pencil":true,"pen":false,"image":true}}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put.status(), StatusCode::OK);
+    let put = body_json(put).await;
+    assert_eq!(put["item"]["mine"], serde_json::json!(true));
+
+    let got = router.clone().oneshot(authed(Request::builder().uri("/api/ephemeral/canvas.view")).body(Body::empty()).unwrap()).await.unwrap();
+    let got = body_json(got).await;
+    assert_eq!(got["item"]["value"]["z"], serde_json::json!(2));
+    assert_eq!(got["item"]["value"]["layers"]["pen"], serde_json::json!(false));
+
+    let none = router.clone().oneshot(authed(Request::builder().uri("/api/ephemeral/nothing.here")).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(body_json(none).await["item"], serde_json::Value::Null);
+
+    let bad = router
+        .clone()
+        .oneshot(authed(Request::builder().method("PUT").uri("/api/ephemeral/Bad%20Key")).header(header::CONTENT_TYPE, "application/json").body(Body::from("1")).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    assert_eq!(state.node.journal().store.heads().unwrap(), heads, "none of it became an event");
+}
