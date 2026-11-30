@@ -788,3 +788,9 @@
 - **Relays:** the default relay mode is now Memorious's own relay first, then all of n0's (`node::default_relay_map`), so a device can reach a
   peer homed on any of them. `"n0"` is n0's relays only; `"custom"` stays a strict list; `"disabled"` is direct only. The home relay is
   whichever answers nearest, so "first" is the list's priority, not a guarantee.
+
+- **DNS-SD on every platform (`node/lan.rs`):** each device advertises the service `_memorious._udp` (instance `m-<16 hex of the endpoint id>`, the
+  iroh UDP port, TXT `id=<endpoint id>`, `v=1`) and browses it. Hints go to the `bonjour` channel of the connection ladder. iOS does this in
+  Swift with the system Bonjour (no multicast entitlement: `NSBonjourServices` + the Local Network permission) through
+  `Node::lan_advertisement` / `lan_found` / `lan_lost`; macOS, Linux, Windows and the server do it in Rust (`mdns-sd`). iroh's own mDNS stays on
+  except on iOS.

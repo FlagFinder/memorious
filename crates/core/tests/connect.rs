@@ -90,3 +90,71 @@ async fn n0_only_is_a_mode_and_validates() {
     assert_eq!(j.net_config().relay_mode, "n0");
     assert_eq!(NetConfig::default().relay_mode, "default");
 }
+
+fn direct_strings(n: &Node) -> Vec<String> {
+    n.addr().ip_addrs().filter(|a| !a.ip().is_loopback()).map(|a| a.to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_peer_announced_on_the_network_is_dialled_by_its_announcement() {
+    let dir = tempdir().unwrap();
+    let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
+    offline(&ja);
+    offline(&jb);
+    let (a, b) = (Node::spawn(ja).await.unwrap(), Node::spawn(jb).await.unwrap());
+    let direct = direct_strings(&b);
+    if direct.is_empty() {
+        eprintln!("no non-loopback address on this host; skipping");
+        return;
+    }
+    // what the system Bonjour browser would hand over for B
+    a.lan_found(&b.endpoint_id().to_string(), &direct);
+    assert_eq!(a.lan_peers().len(), 1);
+
+    // A has nothing but B's id: no ticket address, nothing stored. The announcement is the way in.
+    a.sync_events_with(&iroh::EndpointAddr::new(b.endpoint_id())).await.unwrap();
+    let report = a.last_connect(&b.endpoint_id().to_string()).unwrap();
+    assert_eq!(report.winner.as_deref(), Some("bonjour"), "{report:#?}");
+
+    // and a peer that is no longer announced is not offered
+    a.lan_lost(&b.endpoint_id().to_string());
+    assert!(a.lan_peers().is_empty());
+    // announcing ourselves, or a loopback address, or garbage, is ignored
+    a.lan_found(&a.endpoint_id().to_string(), &direct);
+    a.lan_found(&b.endpoint_id().to_string(), &["127.0.0.1:9".into(), "not an address".into()]);
+    assert!(a.lan_peers().is_empty());
+    let ad = a.lan_advertisement().unwrap();
+    assert_eq!(ad.service, "_memorious._udp");
+    assert_eq!(ad.txt["id"], a.endpoint_id().to_string());
+    assert!(ad.port > 0 && ad.instance.starts_with("m-"));
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Two nodes on this machine find each other with real DNS-SD (multicast). Needs a network with multicast, so it only runs on request:
+/// `cargo test -p memorious-core --test connect -- --ignored`.
+#[tokio::test]
+#[ignore]
+async fn two_nodes_find_each_other_by_dns_sd() {
+    let dir = tempdir().unwrap();
+    let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
+    for j in [&ja, &jb] {
+        j.set_net_config(&NetConfig { relay_mode: "disabled".into(), relay_urls: vec![], public_lookup: false, local_discovery: true }).unwrap();
+    }
+    let (a, b) = (Node::spawn(ja).await.unwrap(), Node::spawn(jb).await.unwrap());
+    let (a_id, b_id) = (a.endpoint_id().to_string(), b.endpoint_id().to_string());
+    let mut found = false;
+    for _ in 0..60 {
+        if a.lan_peers().iter().any(|(id, via)| *id == b_id && *via == "dns-sd") && b.lan_peers().iter().any(|(id, _)| *id == a_id) {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(found, "a: {:?} b: {:?}", a.lan_peers(), b.lan_peers());
+    a.shutdown().await;
+    b.shutdown().await;
+}
