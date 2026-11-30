@@ -30,6 +30,8 @@ use tokio::io::AsyncRead;
 use zeroize::Zeroize;
 
 mod connect;
+mod lan;
+pub use lan::{LanAdvertisement, SERVICE_BONJOUR, SERVICE_TYPE};
 pub use connect::{CachedAddr, ChannelAttempt, ChannelProbe, ConnectReport, ProbeReport};
 
 use crate::event::{AudioKind, Event, MediaKind, Payload};
@@ -645,6 +647,8 @@ pub struct Node {
     router: tokio::sync::Mutex<Router>,
     /// The address-lookup services, kept so each connection channel can ask one alone (`connect.rs`).
     resolvers: std::sync::RwLock<connect::Resolvers>,
+    /// Peers announced on the local network and our own DNS-SD service (`lan.rs`).
+    lan: Arc<lan::LanState>,
     _fs_store: FsStore,
     /// One blob download at a time, and a pause after a hash the peer reset.
     fetch_gate: Arc<FetchGate>,
@@ -819,7 +823,8 @@ async fn bind_endpoint(journal: &Journal, secret_key: SecretKey) -> Result<(Endp
     if cfg.public_lookup {
         resolvers.dns = Some(Arc::new(iroh::address_lookup::DnsAddressLookup::n0_dns().build()));
     }
-    if cfg.local_discovery {
+    // not on iOS: raw multicast there needs Apple's entitlement; the app uses the system Bonjour instead (lan.rs)
+    if cfg.local_discovery && !cfg!(target_os = "ios") {
         // best effort: a host with no multicast (a container, a locked-down network) simply has no local discovery
         match iroh_mdns_address_lookup::MdnsAddressLookup::builder().build(endpoint.id()) {
             Ok(mdns) => {
@@ -941,7 +946,7 @@ impl Node {
         // network recorded such decisions (membership.rs) are recorded now
         let _ = journal.publish_own_endpoint(&endpoint.id().to_string());
         let _ = journal.publish_missing_accepts();
-        Ok(Self {
+        let node = Self {
             sync_state: SyncState::default(),
             journal,
             blobs,
@@ -951,7 +956,10 @@ impl Node {
             _fs_store: fs_store,
             fetch_gate,
             embedder,
-        })
+            lan: Arc::new(lan::LanState::default()),
+        };
+        node.lan_refresh();
+        Ok(node)
     }
 
     /// Redeem a ticket: create the local journal from its secret, pull the
@@ -1222,6 +1230,7 @@ impl Node {
         let _ = self.journal.publish_own_endpoint(&endpoint.id().to_string());
         let _ = old_router.shutdown().await;
         old_endpoint.close().await;
+        self.lan_refresh();
         Ok(true)
     }
 
@@ -1987,6 +1996,7 @@ impl Node {
     /// mobile face: the app closes the journal before deleting its data
     /// dir). Releases the endpoint, the blob store and its database.
     pub async fn shutdown_ref(&self) {
+        self.lan.stop_dns_sd();
         let _ = self.router.lock().await.shutdown().await;
         let _ = self.blobs.shutdown().await;
         self.ep().close().await;

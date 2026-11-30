@@ -375,6 +375,20 @@ impl MobileJournal {
         self.node.reject_knock(&endpoint_id)?;
         Ok(())
     }
+    /// What this device should advertise on the local network (Bonjour service `_memorious._udp`): `{enabled, service, instance, port, txt}`,
+    /// or `null` while the endpoint has no bound port. The iOS app registers it with the system and re-reads it now and then (the
+    /// port changes when the network rotates).
+    pub fn lan_advertisement_json(&self) -> Result<String> {
+        Ok(serde_json::to_string(&self.node.lan_advertisement()).map_err(anyhow::Error::from)?)
+    }
+    /// The system Bonjour browser found a peer: its endpoint id (from the TXT record) and `ip:port` addresses.
+    pub fn lan_found(&self, endpoint_id: String, addrs: Vec<String>) {
+        self.node.lan_found(&endpoint_id, &addrs);
+    }
+    /// The system Bonjour browser lost a peer.
+    pub fn lan_lost(&self, endpoint_id: String) {
+        self.node.lan_lost(&endpoint_id);
+    }
     /// Try every way of reaching a peer, one at a time, and report what each found and did, as plain text (Debug network). Blocking, up
     /// to ~40 s when nothing answers: call off the main thread.
     pub fn probe_peer_text(&self, endpoint_id: String) -> Result<String> {

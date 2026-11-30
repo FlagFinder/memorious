@@ -53,6 +53,7 @@ zeroize = { version = "1", features = ["derive"] }
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 sha2 = "0.11.1"
 iroh-mdns-address-lookup = "0.6"
+mdns-sd = "0.22"
 
 [dev-dependencies]
 memorious-core = { path = ".", features = ["open-door"] }

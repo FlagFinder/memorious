@@ -7,7 +7,8 @@
 //! | `given`  | the caller: a pairing ticket, or the address stored at the last handshake  |
 //! | `recent` | addresses that worked before (a small cache per peer, newest first)       |
 //! | `known`  | the address stored at the last handshake, when it differs from `given`    |
-//! | `lan`    | local-network announcements (mDNS): direct addresses only                 |
+//! | `bonjour`| the peer announced itself on this network (DNS-SD `_memorious._udp`)      |
+//! | `lan`    | iroh's own local-network discovery (mDNS): direct addresses only          |
 //! | `dns`    | public address lookup (n0 DNS/pkarr): home relay and direct addresses     |
 //! | `relay`  | the home relay alone, from any relay URL we know, no direct addresses     |
 //! | `auto`   | the id alone: iroh's own lookup and hole punching decide                  |
@@ -132,7 +133,8 @@ fn about(channel: &str) -> &'static str {
         "given" => "address supplied by the caller: a pairing ticket, or the address stored at the last handshake",
         "recent" => "an address that worked before",
         "known" => "the address stored at the last handshake",
-        "lan" => "local-network announcement (mDNS), direct addresses only",
+        "bonjour" => "the peer announced itself on this network (DNS-SD, service _memorious._udp)",
+        "lan" => "iroh's own local-network discovery (mDNS), direct addresses only",
         "dns" => "public address lookup (n0 DNS / pkarr): home relay and direct addresses",
         "relay" => "the peer's home relay alone, no direct addresses",
         "auto" => "the id alone: iroh's own lookup and hole punching decide",
@@ -209,6 +211,14 @@ impl Node {
         };
         if !given.addrs.is_empty() {
             push(&mut plans, "given", given.clone());
+        }
+        // a peer that announced itself on this network a moment ago: its direct addresses, no relay
+        if let Some((addrs, _via)) = self.lan.addrs_for(&me) {
+            let mut a = EndpointAddr::new(id);
+            for sock in addrs {
+                a.addrs.insert(TransportAddr::Ip(sock));
+            }
+            push(&mut plans, "bonjour", a);
         }
         for c in self.journal.addr_cache(&me).into_iter().take(CACHE_TRY) {
             if let Ok(a) = c.addr.to_addr() {
@@ -442,6 +452,12 @@ impl Node {
             ),
             format!("local discovery (mDNS): {}", if r.mdns.is_some() { "on" } else { "off" }),
             format!("public lookup (DNS): {}", if r.dns.is_some() { "on" } else { "off" }),
+            format!(
+                "DNS-SD {}: {}, {} peer(s) announced on this network",
+                super::lan::SERVICE_BONJOUR,
+                if self.lan.dns_sd_running() { "advertising from this device".to_string() } else { "advertised by the app's system Bonjour (iOS) or off".to_string() },
+                self.lan.count()
+            ),
         ];
         if let Some(rel) = my_addr.relay_urls().next() {
             local.push(format!("home relay: {rel}"));
