@@ -48,6 +48,8 @@ struct Hint {
 #[derive(Default)]
 pub(super) struct LanState {
     hints: Mutex<HashMap<String, Hint>>,
+    /// What the platform's own Bonjour layer last said about itself (iOS: advertising, browsing, or why not).
+    status: Mutex<Option<String>>,
     #[cfg(not(target_os = "ios"))]
     dns_sd: Mutex<Option<DnsSd>>,
 }
@@ -88,6 +90,26 @@ impl LanState {
     pub(super) fn addrs_for(&self, id: &str) -> Option<(Vec<SocketAddr>, &'static str)> {
         let map = self.hints.lock().unwrap();
         map.get(id).filter(|h| h.seen.elapsed() < HINT_TTL).map(|h| (h.addrs.clone(), h.via))
+    }
+
+    pub(super) fn set_status(&self, text: &str) {
+        *self.status.lock().unwrap() = Some(text.to_string());
+    }
+
+    pub(super) fn status(&self) -> Option<String> {
+        self.status.lock().unwrap().clone()
+    }
+
+    /// Everything announced on this network recently: id, how we heard, addresses, seconds ago.
+    pub(super) fn snapshot(&self) -> Vec<(String, &'static str, Vec<SocketAddr>, u64)> {
+        let map = self.hints.lock().unwrap();
+        let mut v: Vec<_> = map
+            .iter()
+            .filter(|(_, h)| h.seen.elapsed() < HINT_TTL)
+            .map(|(id, h)| (id.clone(), h.via, h.addrs.clone(), h.seen.elapsed().as_secs()))
+            .collect();
+        v.sort();
+        v
     }
 
     pub(super) fn count(&self) -> usize {
@@ -225,6 +247,12 @@ impl Node {
     pub fn lan_peers(&self) -> Vec<(String, &'static str)> {
         let map = self.lan.hints.lock().unwrap();
         map.iter().filter(|(_, h)| h.seen.elapsed() < HINT_TTL).map(|(id, h)| (id.clone(), h.via)).collect()
+    }
+
+    /// The platform's Bonjour layer reports how it is doing (iOS: "advertising", "browsing", or the error, e.g. Local Network denied).
+    /// Shown in the debug report; has no other effect.
+    pub fn lan_status(&self, text: &str) {
+        self.lan.set_status(text);
     }
 
     /// The peer is no longer announced.

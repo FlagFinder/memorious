@@ -56,8 +56,8 @@ async fn the_probe_names_what_each_channel_found_and_what_reached_the_peer() {
     let p = a.probe_peer(&b_id).await.unwrap();
     assert!(p.channels.iter().any(|c| c.ok), "something reaches a live peer: {p:#?}");
     assert!(p.summary.starts_with("Reachable by"), "{}", p.summary);
-    let lan = p.channels.iter().find(|c| c.channel == "lan");
-    assert!(lan.is_none(), "local discovery is off in this journal, so there is no lan channel");
+    let lan = p.channels.iter().find(|c| c.channel == "lan").expect("the lan row is always listed");
+    assert!(!lan.ok && lan.outcome.contains("off"), "local discovery is off in this journal: {lan:?}");
     let text = p.to_text();
     assert!(text.contains("Channels, tried one at a time"));
     assert!(text.contains("On file for the peer"));
@@ -156,6 +156,42 @@ async fn two_nodes_find_each_other_by_dns_sd() {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert!(found, "a: {:?} b: {:?}", a.lan_peers(), b.lan_peers());
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_probe_always_lists_bonjour_and_lan_with_the_reason_when_there_is_nothing_to_dial() {
+    let dir = tempdir().unwrap();
+    let ja = Journal::init(&dir.path().join("a"), "pw").unwrap();
+    let jb = Journal::init_with_secret(&dir.path().join("b"), ja.secret(), "pw").unwrap();
+    offline(&ja);
+    offline(&jb);
+    let (a, b) = (Node::spawn(ja).await.unwrap(), Node::spawn(jb).await.unwrap());
+    let b_id = b.endpoint_id().to_string();
+    a.sync_events_with(&b.addr()).await.unwrap();
+    a.lan_status("advertising m-test on port 1; browsing for _memorious._udp; 0 peer(s) resolved");
+
+    let p = a.probe_peer(&b_id).await.unwrap();
+    let names: Vec<&str> = p.channels.iter().map(|c| c.channel.as_str()).collect();
+    for want in ["given", "bonjour", "lan", "dns", "auto"] {
+        assert!(names.contains(&want), "{want} missing from {names:?}");
+    }
+    assert!(names.iter().position(|n| *n == "bonjour") < names.iter().position(|n| *n == "lan"), "bonjour comes before lan: {names:?}");
+    let bonjour = p.channels.iter().find(|c| c.channel == "bonjour").unwrap();
+    assert!(bonjour.outcome.contains("has not announced itself"), "{}", bonjour.outcome);
+    assert!(p.local.iter().any(|l| l.contains("Bonjour on this device: advertising m-test")), "{:?}", p.local);
+    assert!(p.local.iter().any(|l| l.contains("announced on this network: nobody")), "{:?}", p.local);
+
+    // once the peer announces itself the row turns into a real attempt, and the announcement is listed
+    let direct = direct_strings(&b);
+    if !direct.is_empty() {
+        a.lan_found(&b_id, &direct);
+        let p = a.probe_peer(&b_id).await.unwrap();
+        let bonjour = p.channels.iter().find(|c| c.channel == "bonjour").unwrap();
+        assert!(bonjour.ok, "{bonjour:#?}");
+        assert!(p.local.iter().any(|l| l.contains("<- this peer")), "{:?}", p.local);
+    }
     a.shutdown().await;
     b.shutdown().await;
 }

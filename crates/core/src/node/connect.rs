@@ -116,11 +116,17 @@ enum Plan {
     Fixed(&'static str, EndpointAddr),
     Lan,
     Dns,
+    /// A channel that has nothing to dial here, kept in the debug report so the reason shows.
+    Absent(&'static str, String),
 }
+
+/// The order channels are listed in, for the report.
+const ORDER: [&str; 8] = ["given", "recent", "known", "bonjour", "lan", "dns", "relay", "auto"];
 
 impl Plan {
     fn name(&self) -> &'static str {
         match self {
+            Plan::Absent(n, _) => n,
             Plan::Fixed(n, _) => n,
             Plan::Lan => "lan",
             Plan::Dns => "dns",
@@ -218,7 +224,8 @@ impl Node {
             for sock in addrs {
                 a.addrs.insert(TransportAddr::Ip(sock));
             }
-            push(&mut plans, "bonjour", a);
+            // always listed, even when it is the same address as another channel: the report should say it was announced
+            plans.push(Plan::Fixed("bonjour", a));
         }
         for c in self.journal.addr_cache(&me).into_iter().take(CACHE_TRY) {
             if let Ok(a) = c.addr.to_addr() {
@@ -307,6 +314,7 @@ impl Node {
                 Some(d) => Self::resolve_one(d.as_ref(), id, RESOLVE_DNS, false).await,
                 None => Err("public lookup is off".into()),
             },
+            Plan::Absent(_, why) => Err(why.clone()),
         };
         let mk = |target: String, ok: bool, outcome: String| ChannelAttempt {
             channel: channel.into(),
@@ -462,6 +470,21 @@ impl Node {
         if let Some(rel) = my_addr.relay_urls().next() {
             local.push(format!("home relay: {rel}"));
         }
+        if let Some(st) = self.lan.status() {
+            local.push(format!("Bonjour on this device: {st}"));
+        }
+        if let Some(ad) = self.lan_advertisement() {
+            local.push(format!("advertising {} as {} port {}{}", ad.service, ad.instance, ad.port, if ad.enabled { "" } else { " (turned off in settings)" }));
+        }
+        let heard = self.lan.snapshot();
+        if heard.is_empty() {
+            local.push("announced on this network: nobody".into());
+        }
+        for (hid, via, addrs, age) in heard {
+            let who = if hid == endpoint_id { " <- this peer" } else { "" };
+            let addrs: Vec<String> = addrs.iter().map(|a| a.to_string()).collect();
+            local.push(format!("announced on this network: {}… via {via}, {} ({age} s ago){who}", &hid[..hid.len().min(10)], addrs.join(", ")));
+        }
         let mut on_file = Vec::new();
         if let Some(a) = self.stored_peer_addr(endpoint_id)? {
             on_file.push(format!("last handshake: {}", summarize(&a)));
@@ -476,8 +499,33 @@ impl Node {
         }
 
         let mut channels = Vec::new();
-        let mut tried: Vec<EndpointAddr> = Vec::new();
-        for plan in self.plan_steps(&given) {
+        let mut tried: Vec<(EndpointAddr, &'static str, bool, String)> = Vec::new();
+        let mut plans = self.plan_steps(&given);
+        let has = |plans: &Vec<Plan>, n: &str| plans.iter().any(|p| p.name() == n);
+        if !has(&plans, "bonjour") {
+            let others = self.lan.snapshot();
+            let why = if others.is_empty() {
+                "this peer has not announced itself on this network, and no other Memorious device has either (it may be on another network, asleep, or this network blocks multicast)".to_string()
+            } else {
+                format!("this peer has not announced itself on this network; {} other Memorious device(s) have", others.len())
+            };
+            plans.push(Plan::Absent("bonjour", why));
+        }
+        if !has(&plans, "lan") {
+            plans.push(Plan::Absent(
+                "lan",
+                if cfg!(target_os = "ios") {
+                    "not used on iOS: raw multicast needs Apple's Multicast Networking entitlement; Bonjour (above) does this job".to_string()
+                } else {
+                    "iroh's own local discovery is off on this device (settings) or could not start".to_string()
+                },
+            ));
+        }
+        if !has(&plans, "dns") {
+            plans.push(Plan::Absent("dns", "public lookup is off on this device (settings)".into()));
+        }
+        plans.sort_by_key(|p| ORDER.iter().position(|n| *n == p.name()).unwrap_or(ORDER.len()));
+        for plan in plans {
             let t0 = Instant::now();
             let channel = plan.name();
             let resolved: Result<EndpointAddr, String> = match &plan {
@@ -490,6 +538,7 @@ impl Node {
                     Some(d) => Self::resolve_one(d.as_ref(), id, RESOLVE_DNS, false).await,
                     None => Err("public lookup is off".into()),
                 },
+                Plan::Absent(_, why) => Err(why.clone()),
             };
             let mut probe = ChannelProbe {
                 channel: channel.into(),
@@ -506,11 +555,11 @@ impl Node {
                     if probe.found.is_empty() {
                         probe.found.push("id only".into());
                     }
-                    if tried.contains(&addr) {
-                        probe.outcome = "same address as an earlier channel (not repeated)".into();
+                    if let Some((_, earlier, ok, outcome)) = tried.iter().find(|(a, ..)| *a == addr) {
+                        probe.ok = *ok;
+                        probe.outcome = format!("same address as {earlier} (not dialled again): {outcome}");
                     } else {
-                        tried.push(addr.clone());
-                        match self.dial(addr, SYNC_ALPN, PROBE_TIMEOUT).await {
+                        match self.dial(addr.clone(), SYNC_ALPN, PROBE_TIMEOUT).await {
                             Ok(conn) => {
                                 probe.ok = true;
                                 let path = match self.observed_addr(id).await {
@@ -522,6 +571,7 @@ impl Node {
                             }
                             Err(e) => probe.outcome = format!("failed: {e}"),
                         }
+                        tried.push((addr, channel, probe.ok, probe.outcome.clone()));
                     }
                 }
             }
