@@ -4,7 +4,7 @@ import { CanvasController, DEFAULT_SETTINGS, type Settings, type UiTool } from '
 import { CanvasData } from './sync'
 import { onAppearanceChange, readAppearance, setAppearance } from '../appearance'
 import { renderSample, type Layers, type Tool, type View } from './ink'
-import { VIEW_KEY, fromShared, readShared, toShared } from './viewsync'
+import { VIEW_KEY, clientId, fromShared, readShared, toShared } from './viewsync'
 import { isMonthKey, loadJSON, monthKey, monthLabel, monthsWithContent, prevMonth, saveJSON } from './store'
 import './canvas.css'
 
@@ -47,6 +47,7 @@ const ICONS = {
   rect: 'M5 5h14v14H5z',
   timeline: 'M8 8c0-3 6-5 10-3s3 7-1 9-8 1-9-2M12 16c0 2 1 3 3 4M2 5h4M2 9h3M2 13h2', // a lasso with stacked lines: select through the periods underneath
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9v.01',
+  pan: 'M8 13V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6a1.5 1.5 0 013 0v7M17 11a1.5 1.5 0 013 0v4c0 4-3 6-7 6-3 0-5-1.5-6.5-4L5 13.5a1.5 1.5 0 012.5-1.5L8 13', // a hand: drag the canvas instead of drawing
   options: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6',
   sun: 'M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5',
   moon: 'M20 14A8 8 0 1110 4a6.5 6.5 0 0010 10z',
@@ -67,9 +68,15 @@ function PenIcon({ size = 20 }: { size?: number }) {
     </svg>
   )
 }
-const TOOLS: UiTool[] = ['pencil', 'pen', 'eraser', 'lasso', 'rect', 'timeline']
+/** A phone: a touch screen too small to be a tablet. A finger draws there by default, so it needs a tool for moving the canvas;
+ *  desktop browsers pan with the right button or space, and an iPad pans with a finger while the pencil draws. */
+const isPhone = () => {
+  const ipad = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  return !ipad && window.matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600
+}
+const TOOLS: UiTool[] = isPhone() ? ['pencil', 'pen', 'eraser', 'lasso', 'rect', 'timeline', 'pan'] : ['pencil', 'pen', 'eraser', 'lasso', 'rect', 'timeline']
 /** One key per tool (shown in the tool list and the tooltips). Undo/redo are the usual Cmd/Ctrl+Z / Shift+Z. With a selection: C duplicates, Q deletes. */
-const KEYS: Record<UiTool | 'image', string> = { pencil: 'D', pen: 'W', eraser: 'E', lasso: 'S', rect: 'R', timeline: 'T', image: 'G' } // all on the left of the keyboard: one hand on the keys, the other on the pencil
+const KEYS: Record<UiTool | 'image', string> = { pencil: 'D', pen: 'W', eraser: 'E', lasso: 'S', rect: 'R', timeline: 'T', pan: 'H', image: 'G' } // all on the left of the keyboard: one hand on the keys, the other on the pencil
 const SWAP_KEY = 'X' // back to the previous tool
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+'
 const toolIcon = (t: UiTool) => (t === 'pen' ? <PenIcon /> : <Icon d={ICONS[t]} dash={t === 'rect' || t === 'lasso' || t === 'timeline'} />)
@@ -229,7 +236,7 @@ export function CanvasView() {
       const hh = h.clientHeight
       if (!w || !hh) return
       void eph
-        .put(VIEW_KEY, toShared(c.view, w, hh, liveState.current))
+        .put(VIEW_KEY, { ...toShared(c.view, w, hh, liveState.current), client: clientId() })
         .then((it) => {
           shared.current.lastAt = Math.max(shared.current.lastAt, it.at_ms)
         })
@@ -348,9 +355,10 @@ export function CanvasView() {
       if (!c || !el || document.hidden || shared.current.applying) return
       if (Date.now() - shared.current.touched < 4000) return
       const item = await eph.get(VIEW_KEY).catch(() => null)
-      if (!item || item.mine || item.at_ms <= shared.current.lastAt) return
+      if (!item || item.at_ms <= shared.current.lastAt) return
       const v = readShared(item)
-      if (!v) return
+      // what this browser wrote itself is not news (another browser of the same server is: `item.mine` cannot tell them apart)
+      if (!v || v.client === clientId()) return
       shared.current.applying = true
       shared.current.lastAt = item.at_ms
       c.view = fromShared(v, el.clientWidth, el.clientHeight)

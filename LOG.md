@@ -814,3 +814,9 @@
 - The canvas uses the key `canvas.view`: the world point at the window's centre plus the zoom (so a phone and an iPad show the same place at the same
   scale), the layer toggles, dimming, hide-this-period, and the earlier periods (months on the web, a date range on iOS; each takes what it understands).
   A device publishes when its user changes something, and takes up a newer one only when it is not in the middle of being used.
+
+- **Eventual delivery:** every device keeps the newest value of each ephemeral key and hands it on at every sync, so a value written on a phone and pushed to an
+  always-on peer waits there for a device that comes online later, after the phone is gone. A write made after seeing a newer value is always newer than it,
+  whatever the local clock says. An always-on server relays a newer value to the other peers within seconds (`eph_relay`) instead of at the next scheduled sync.
+- **Web canvas:** several browsers share one server (one device to the engine), so a view carries a per-browser `client` id and "mine" is decided from that.
+  Phone-sized touch browsers get a pan tool (a finger draws there by default); desktop browsers and iPads do not.

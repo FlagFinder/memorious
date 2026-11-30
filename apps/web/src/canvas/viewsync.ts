@@ -9,6 +9,16 @@ import type { Layers, View } from './ink'
 
 export const VIEW_KEY = 'canvas.view'
 
+/** This browser, remembered: told apart from other browsers of the same server. */
+export function clientId(): string {
+  let id = localStorage.getItem('memorious.client')
+  if (!id) {
+    id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
+    localStorage.setItem('memorious.client', id)
+  }
+  return id
+}
+
 export interface SharedView {
   v: 1
   /** World x / y at the centre of the window, and the zoom (1 = 100 %). */
@@ -22,6 +32,8 @@ export interface SharedView {
   hide: boolean
   /** The earlier periods showing (months, "2026-10"). */
   months: string[]
+  /** Which browser wrote it. Several browsers talk to one server (one device as far as the engine knows), so "mine" is decided here. */
+  client?: string
 }
 
 export function toShared(view: View, w: number, h: number, rest: Pick<SharedView, 'layers' | 'dim' | 'hide' | 'months'>): SharedView {
@@ -47,5 +59,6 @@ export function readShared(item: EphItem | null): SharedView | null {
     dim: v.dim !== false,
     hide: v.hide === true,
     months: Array.isArray(v.months) ? v.months.filter((m) => typeof m === 'string') : [],
+    client: typeof v.client === 'string' ? v.client : undefined,
   }
 }

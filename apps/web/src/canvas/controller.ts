@@ -16,7 +16,7 @@ export interface ToolSetting {
 export type Settings = Record<Tool, ToolSetting>
 /** The toolbar's tools: three that draw, two that select. */
 /** `timeline` = a lasso whose selection reaches every earlier period that is showing: move, duplicate or erase it across time. */
-export type UiTool = Tool | 'lasso' | 'rect' | 'timeline'
+export type UiTool = Tool | 'lasso' | 'rect' | 'timeline' | 'pan'
 /** A 24 px cursor drawn from the tool's icon: a white halo under the orange line so it reads on light and dark, with the
  *  hot spot at the working tip. */
 const cursorOf = (path: string, hx: number, hy: number, dash = '', fill = 'none') => {
@@ -31,6 +31,7 @@ const CURSORS: Record<UiTool, string> = {
   lasso: cursorOf('M6 9c0-3 6-5 10-3s3 7-1 9-8 1-9-2M10 17c0 2 1 3 3 4', 13, 21, "stroke-dasharray='3 2.4'"),
   rect: 'crosshair',
   timeline: cursorOf('M6 9c0-3 6-5 10-3s3 7-1 9-8 1-9-2M10 17c0 2 1 3 3 4M4 4l16 16', 13, 21, "stroke-dasharray='3 2.4'"),
+  pan: 'grab',
 }
 /** The part of a selection that lives in one earlier period. */
 interface SelPart {
@@ -39,7 +40,7 @@ interface SelPart {
   pieces: Item[]
 }
 const isSelect = (t: UiTool) => t === 'lasso' || t === 'rect' || t === 'timeline'
-const isDraw = (t: UiTool): t is Tool => !isSelect(t)
+const isDraw = (t: UiTool): t is Tool => !isSelect(t) && t !== 'pan'
 // Josh-tuned defaults (ink-spike, 2026-11-17)
 export const DEFAULT_SETTINGS: Settings = {
   pencil: { size: 4.5, op: 0.7 },
@@ -901,7 +902,8 @@ export class CanvasController {
     }
     // mouse: right (or ctrl-) button, middle button, or space + drag pans; the primary button draws
     const mousePan = e.pointerType === 'mouse' && (e.button === 1 || e.button === 2 || e.ctrlKey)
-    const draws = !(mousePan || this.spaceDown) && (e.pointerType !== 'touch' || this.touchDraws)
+    // the pan tool (phones): whatever touches the canvas moves it instead of drawing
+    const draws = !(mousePan || this.spaceDown || this.tool === 'pan') && (e.pointerType !== 'touch' || this.touchDraws)
     if (!draws && e.pointerType === 'mouse') this.host.style.cursor = 'grabbing'
     if (mousePan && e.button !== 1) this.rightDown = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false }
     // lift-and-return: the previous stroke's pointerup hasn't arrived — finish it, never swallow the new one
