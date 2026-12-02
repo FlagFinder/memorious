@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, RetentionView, ArchiveExport, ArchiveOptions, AgentKey, DownloadFile, ExportReport, NetConfig, PeerBuild, PeerHistory, Knock, PeerInfo, PeerPing, Status, BlobAccountItem, HolderState, GcBound } from '../api'
 import { agoLabel, edgeKind } from '../components/PeerMap'
 import { NetworkGlyph, type Health } from '../components/Icons'
@@ -991,10 +991,37 @@ export function StatusView() {
   const [history, setHistory] = useState<PeerHistory[] | undefined>(undefined)
   const [now, setNow] = useState(() => Date.now())
 
+  // How many of the status slices have arrived, for the progress bar (the page shows from the first one).
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const runId = useRef(0)
+
   const refresh = () => {
     setNow(Date.now())
     api.peersHistory?.().then((h) => setHistory(h.peers)).catch(() => {})
-    return api.status().then(setStatus).catch(() => setError(true))
+    if (!api.statusPart) return api.status().then(setStatus).catch(() => setError(true))
+    // The cheap facts first, so the page is there at once; each slow slice (log scans, disk, peers) fills in as it arrives.
+    const id = ++runId.current
+    const part = api.statusPart
+    const slices = ['core', 'health', 'peers', 'newest', 'timeline', 'trash', 'media', 'storage']
+    let done = 0
+    setProgress({ done, total: slices.length })
+    const merge = (p: Partial<Status>) => setStatus((prev) => ({ entries: 0, trash: 0, heads: {}, ...prev, ...p }) as Status)
+    const finish = () => {
+      done++
+      if (runId.current === id) setProgress(done >= slices.length ? null : { done, total: slices.length })
+    }
+    return Promise.all(
+      slices.map((name) =>
+        part(name)
+          .then((p) => {
+            if (runId.current === id) merge(p)
+          })
+          .catch(() => {
+            if (name === 'core' && runId.current === id) setError(true)
+          })
+          .finally(finish),
+      ),
+    ).then(() => undefined)
   }
 
   useEffect(() => {
@@ -1042,6 +1069,11 @@ export function StatusView() {
 
   return (
     <main className="stream status">
+      {progress && (
+        <div className="status-progress" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}>
+          <div style={{ width: `${(progress.done / progress.total) * 100}%` }} />
+        </div>
+      )}
       <h2>
         peers
         {health && (

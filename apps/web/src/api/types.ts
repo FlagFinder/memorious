@@ -223,6 +223,8 @@ export interface Status {
   timeline?: TimelineStats
   storage?: StorageUsage
   health?: SyncHealth
+  /** A sync with some peer is running right now (from the `health` slice). */
+  syncing?: boolean
   /** Friendly name per device id (editable, latest wins). */
   names?: Record<string, string>
   /** device_id → when it first joined (unix ms), from the peer_join event log. */
@@ -394,6 +396,8 @@ export interface JournalApi {
   /** Words from the journal near the query in meaning (peers with embeddings only). */
   related?(q: string): Promise<string[]>
   status(): Promise<Status>
+  /** One slice of the status (web server only); other faces load `status()` whole. */
+  statusPart?(part: string): Promise<Partial<Status>>
   /** Rename a device (any device — names sync). */
   setDeviceName(deviceId: string, name: string): Promise<void>
   /** Store relay/lookup config; the node applies it on next launch. */

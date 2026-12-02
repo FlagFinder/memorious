@@ -2031,6 +2031,70 @@ impl Node {
         Ok(v)
     }
 
+    /// One slice of [`Self::status_json`], so a page can load the cheap facts at once and the expensive ones (each scans the log, the blob
+    /// store or the disk) one by one. Parts: `core`, `health`, `peers`, `newest`, `timeline`, `trash`, `media`, `storage`.
+    /// `None` for a name that is not a part. The slices merge into the same object `status_json` returns.
+    pub async fn status_part(&self, part: &str) -> Result<Option<serde_json::Value>> {
+        match part {
+            "peers" => Ok(Some(serde_json::json!({ "peers": self.peers().await? }))),
+            "media" => Ok(Some(serde_json::json!({ "media": self.media_held().await? }))),
+            _ => self.status_part_sync(part),
+        }
+    }
+
+    /// The parts that need no `await`: safe to run on a blocking thread, so a slow scan never holds up the server's other requests.
+    pub fn status_part_sync(&self, part: &str) -> Result<Option<serde_json::Value>> {
+        let journal = self.journal();
+        Ok(Some(match part {
+            "core" => {
+                let mut joins = std::collections::HashMap::new();
+                for (device_id, recorded_at) in journal.peer_joins()? {
+                    joins.entry(device_id).or_insert(recorded_at);
+                }
+                let sync = {
+                    let sc = *self.sync_state.schedule.lock().unwrap();
+                    serde_json::json!({"next_ms": sc.next_ms, "interval_ms": sc.interval_ms, "nudge_at_ms": sc.nudge_at_ms})
+                };
+                let mut v = serde_json::json!({
+                    "device_id": journal.device_id(),
+                    "isolated": journal.is_isolated()?,
+                    "write_only": journal.is_write_only()?,
+                    "knocks": journal.knocks(unix_now_ms())?,
+                    "knock_code": crate::trust::knock_code(&self.ep().id().to_string()),
+                    "network": journal.network_name(),
+                    "retention": journal.retention_policy()?,
+                    "heads": journal.store.heads()?,
+                    "events_total": journal.events_total()?,
+                    "names": journal.device_names()?,
+                    "joins": joins,
+                    "sync": sync,
+                    "net": journal.net_config(),
+                    "version": crate::VERSION,
+                    "git_sha": crate::GIT_SHA,
+                    "build_date": crate::BUILD_DATE,
+                    "builds": journal.peer_builds()?,
+                    "newer_version": journal.newer_version_available()?,
+                });
+                if let Ok(t) = self.ticket() {
+                    v["ticket"] = t.into();
+                }
+                v
+            }
+            "health" => {
+                let syncing = self.sync_state.attempts.lock().unwrap().values().any(|a| a.in_flight > 0);
+                serde_json::json!({ "health": journal.sync_health(unix_now_ms())?, "syncing": syncing })
+            }
+            "newest" => serde_json::json!({ "newest_here": journal.newest_event(None)? }),
+            "timeline" => {
+                let timeline = journal.timeline()?;
+                serde_json::json!({ "entries": timeline.entries, "timeline": timeline })
+            }
+            "trash" => serde_json::json!({ "trash": journal.trash()?.len() }),
+            "storage" => serde_json::json!({ "storage": journal.storage_usage()? }),
+            _ => return Ok(None),
+        }))
+    }
+
     pub async fn shutdown(self) {
         self.shutdown_ref().await;
     }

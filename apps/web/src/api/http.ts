@@ -223,6 +223,11 @@ export const httpApi: JournalApi = {
     return json<Status>('/api/status')
   },
 
+  /** One slice of the status (core, health, peers, newest, timeline, trash, media, storage): the page loads the cheap ones at once. */
+  statusPart(part: string) {
+    return json<Partial<Status>>(`/api/status/${part}`)
+  },
+
   async setDeviceName(deviceId: string, name: string) {
     await request('/api/device-name', {
       method: 'POST',

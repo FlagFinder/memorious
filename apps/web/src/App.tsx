@@ -39,13 +39,13 @@ function useSyncHealth(active: boolean) {
   useEffect(() => {
     if (!active || !api.status) return
     let stop = false
+    // just the health slice where the server has one: this polls all the time and must stay cheap
     const load = () =>
-      api
-        .status()
+      (api.statusPart ? api.statusPart('health') : api.status())
         .then((s) => {
           if (stop) return
           const color = (s.health?.color ?? 'green') as Health
-          const syncing = (s.peers ?? []).some((p) => p.syncing)
+          const syncing = s.syncing ?? (s.peers ?? []).some((p) => p.syncing)
           setState({ health: color, moving: syncing ? 'both' : null })
         })
         .catch(() => {})
