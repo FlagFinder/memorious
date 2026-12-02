@@ -829,46 +829,53 @@ async fn search_related(State(state): State<SharedState>, Query(p): Query<Search
 use memorious_core::mcp::search_entries;
 
 async fn status(State(state): State<SharedState>) -> Response {
-    match state.node.status_json().await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => internal(e),
+    // The whole status is the slices merged: each one cached and run off the request thread (an old page that polls this must not
+    // pin the server's runtime with log scans).
+    let mut out = serde_json::Map::new();
+    for part in STATUS_PARTS {
+        match status_slice(&state, part).await {
+            Ok(Some(serde_json::Value::Object(m))) => out.extend(m),
+            Ok(_) => {}
+            Err(e) => return internal(e),
+        }
     }
+    Json(serde_json::Value::Object(out)).into_response()
+}
+
+const STATUS_PARTS: [&str; 8] = ["core", "health", "peers", "newest", "timeline", "trash", "media", "storage"];
+
+/// One status slice, from the short-lived cache when fresh, else computed on a blocking thread (so a slow scan holds up nothing else).
+async fn status_slice(state: &SharedState, part: &str) -> Result<Option<serde_json::Value>> {
+    let ttl = match part {
+        "timeline" | "trash" | "media" | "storage" | "newest" => Duration::from_secs(15),
+        "peers" | "health" => Duration::from_secs(2),
+        _ => Duration::ZERO,
+    };
+    if !ttl.is_zero() {
+        if let Some((at, v)) = state.status_cache.lock().unwrap().get(part) {
+            if at.elapsed() < ttl {
+                return Ok(Some(v.clone()));
+            }
+        }
+    }
+    let st = state.clone();
+    let p = part.to_string();
+    let handle = tokio::runtime::Handle::current();
+    let result = tokio::task::spawn_blocking(move || handle.block_on(st.node.status_part(&p)))
+        .await
+        .map_err(|e| anyhow::anyhow!("status {part}: {e}"))??;
+    if let (Some(v), false) = (&result, ttl.is_zero()) {
+        state.status_cache.lock().unwrap().insert(part.to_string(), (Instant::now(), v.clone()));
+    }
+    Ok(result)
 }
 
 /// `GET /api/status/{part}` — one slice of the status (see core `Node::status_part`): `core`, `health`, `peers`, `newest`, `timeline`,
 /// `trash`, `media`, `storage`. The page asks for the cheap ones first and fills in the slow ones as they arrive. The slow slices (they
 /// scan the log, the blob store or the disk) run on a blocking thread and are kept for a few seconds, so a page that polls cannot pile up work.
 async fn status_part(State(state): State<SharedState>, UrlPath(part): UrlPath<String>) -> Response {
-    let ttl = match part.as_str() {
-        "timeline" | "trash" | "media" | "storage" | "newest" => Duration::from_secs(15),
-        "peers" | "health" => Duration::from_secs(2),
-        _ => Duration::ZERO,
-    };
-    if !ttl.is_zero() {
-        if let Some((at, v)) = state.status_cache.lock().unwrap().get(&part) {
-            if at.elapsed() < ttl {
-                return Json(v.clone()).into_response();
-            }
-        }
-    }
-    let result = match part.as_str() {
-        "peers" | "media" => state.node.status_part(&part).await,
-        _ => {
-            let st = state.clone();
-            let p = part.clone();
-            match tokio::task::spawn_blocking(move || st.node.status_part_sync(&p)).await {
-                Ok(r) => r,
-                Err(e) => Err(anyhow::anyhow!("status {part}: {e}")),
-            }
-        }
-    };
-    match result {
-        Ok(Some(v)) => {
-            if !ttl.is_zero() {
-                state.status_cache.lock().unwrap().insert(part, (std::time::Instant::now(), v.clone()));
-            }
-            Json(v).into_response()
-        }
+    match status_slice(&state, &part).await {
+        Ok(Some(v)) => Json(v).into_response(),
         Ok(None) => err(StatusCode::NOT_FOUND, "no such status part"),
         Err(e) => internal(e),
     }
