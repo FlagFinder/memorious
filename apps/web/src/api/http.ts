@@ -172,8 +172,8 @@ export const httpApi: JournalApi = {
   async probePeer(endpointId: string) {
     return json<{ text: string }>('/api/peers/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint_id: endpointId }) })
   },
-  async rotateNetwork() {
-    return json('/api/network/rotate', { method: 'POST' })
+  async rotateNetwork(members?: string[]) {
+    return json('/api/network/rotate', members ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ members }) } : { method: 'POST' })
   },
   async networkInfo() {
     return json('/api/network')
