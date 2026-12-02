@@ -235,18 +235,32 @@ impl Store {
     /// Events the peer (with the given heads) is missing, ordered per device by seq.
     pub fn events_missing_from(&self, peer_heads: &Heads) -> Result<Vec<Event>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
+        // Filtered in SQL: only the events past each device's head are read and parsed (this runs per peer for the status page and the
+        // health light, and used to load the whole log every time).
+        let mut conds: Vec<String> = Vec::new();
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        for (device, head) in peer_heads {
+            conds.push("(device_id = ? AND seq > ?)".to_string());
+            params.push(rusqlite::types::Value::Text(device.clone()));
+            params.push(rusqlite::types::Value::Integer(*head as i64));
+        }
+        if peer_heads.is_empty() {
+            conds.push("1".to_string());
+        } else {
+            let marks = vec!["?"; peer_heads.len()].join(",");
+            conds.push(format!("device_id NOT IN ({marks})"));
+            params.extend(peer_heads.keys().map(|d| rusqlite::types::Value::Text(d.clone())));
+        }
+        let sql = format!(
             "SELECT event_id, device_id, seq, recorded_at, kind, payload, will_enrich, extra
-             FROM events ORDER BY device_id, seq",
-        )?;
-        let rows = stmt.query_map([], row_to_event)?;
+             FROM events WHERE {} ORDER BY device_id, seq",
+            conds.join(" OR ")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), row_to_event)?;
         let mut out = Vec::new();
         for row in rows {
-            let ev = row?;
-            let peer_head = peer_heads.get(&ev.device_id).copied().unwrap_or(0);
-            if ev.seq > peer_head {
-                out.push(ev);
-            }
+            out.push(row?);
         }
         Ok(out)
     }
