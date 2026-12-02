@@ -80,6 +80,8 @@ pub struct AppState {
     pub embedder: Option<Arc<dyn memorious_core::search::Embedder>>,
     /// Archive downloads being built (see `exports.rs`).
     pub exports: exports::Exports,
+    /// The slow status slices, each with when it was made (`status_part`).
+    pub status_cache: std::sync::Mutex<HashMap<String, (std::time::Instant, serde_json::Value)>>,
 }
 
 impl AppState {
@@ -92,6 +94,7 @@ impl AppState {
             oauth_codes: Default::default(),
             embedder: None,
             exports: Default::default(),
+            status_cache: Default::default(),
         }
     }
 
@@ -234,6 +237,7 @@ pub fn app(state: RouterState, web_dist: Option<PathBuf>) -> Router {
         .route("/search", get(search))
         .route("/search/related", get(search_related))
         .route("/status", get(status))
+        .route("/status/{part}", get(status_part))
         .route("/peers/ping", post(ping_peers))
         .route("/peers/required", post(set_peer_required))
         .route("/peers/remove", post(remove_peer))
@@ -827,6 +831,45 @@ use memorious_core::mcp::search_entries;
 async fn status(State(state): State<SharedState>) -> Response {
     match state.node.status_json().await {
         Ok(v) => Json(v).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// `GET /api/status/{part}` — one slice of the status (see core `Node::status_part`): `core`, `health`, `peers`, `newest`, `timeline`,
+/// `trash`, `media`, `storage`. The page asks for the cheap ones first and fills in the slow ones as they arrive. The slow slices (they
+/// scan the log, the blob store or the disk) run on a blocking thread and are kept for a few seconds, so a page that polls cannot pile up work.
+async fn status_part(State(state): State<SharedState>, UrlPath(part): UrlPath<String>) -> Response {
+    let ttl = match part.as_str() {
+        "timeline" | "trash" | "media" | "storage" | "newest" => Duration::from_secs(15),
+        "peers" | "health" => Duration::from_secs(2),
+        _ => Duration::ZERO,
+    };
+    if !ttl.is_zero() {
+        if let Some((at, v)) = state.status_cache.lock().unwrap().get(&part) {
+            if at.elapsed() < ttl {
+                return Json(v.clone()).into_response();
+            }
+        }
+    }
+    let result = match part.as_str() {
+        "peers" | "media" => state.node.status_part(&part).await,
+        _ => {
+            let st = state.clone();
+            let p = part.clone();
+            match tokio::task::spawn_blocking(move || st.node.status_part_sync(&p)).await {
+                Ok(r) => r,
+                Err(e) => Err(anyhow::anyhow!("status {part}: {e}")),
+            }
+        }
+    };
+    match result {
+        Ok(Some(v)) => {
+            if !ttl.is_zero() {
+                state.status_cache.lock().unwrap().insert(part, (std::time::Instant::now(), v.clone()));
+            }
+            Json(v).into_response()
+        }
+        Ok(None) => err(StatusCode::NOT_FOUND, "no such status part"),
         Err(e) => internal(e),
     }
 }

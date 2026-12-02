@@ -1569,3 +1569,17 @@ h2 {
 .pc button:focus-visible { outline: 3px solid var(--pc-accent); outline-offset: 2px; }
 .pc-ttx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pc-lp .pc-why { font-weight: 500; color: var(--pc-mute); max-width: 260px; margin-left: auto; }
+
+/* status page: the slow slices are still arriving */
+.status-progress {
+  height: 3px;
+  margin: 0 0 12px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  overflow: hidden;
+}
+.status-progress > div {
+  height: 100%;
+  background: var(--accent, #ff5200);
+  transition: width 0.25s ease;
+}
