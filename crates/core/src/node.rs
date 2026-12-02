@@ -1226,6 +1226,18 @@ impl Node {
         self.rotate_network_with(&members).await
     }
 
+    /// Rotate, keeping only the chosen peers (endpoint ids; this device always stays). The listed peers are told the new door; every other
+    /// peer the network knows is forgotten here, so it cannot be dialled again or counted in the next rotation. Returns how many stay.
+    pub async fn rotate_network_keeping(&self, keep: &[String]) -> Result<usize> {
+        let before = self.journal.rotation_members()?;
+        let n = self.rotate_network_with(keep).await?;
+        let me = self.ep().id().to_string();
+        for dropped in before.iter().filter(|m| !keep.contains(m) && **m != me) {
+            let _ = self.remove_peer(dropped);
+        }
+        Ok(n)
+    }
+
     /// [`Self::rotate_network`] to an explicit list of the endpoints that stay.
     pub async fn rotate_network_with(&self, members: &[String]) -> Result<usize> {
         let n = self.journal.publish_rotate(members)?.len();

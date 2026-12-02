@@ -420,7 +420,8 @@ export interface JournalApi {
   /** Debug network: try every way of reaching a peer, one at a time, and say what each found and did. Slow when nothing answers. */
   probePeer?(endpointId: string): Promise<{ text: string }>
   /** Move every device that is let in to a new door secret and endpoint key; whoever is not let in loses the network. Hosts that support it. */
-  rotateNetwork?(): Promise<{ members: number }>
+  /** Rotate the network; with `members` (endpoint ids) only those peers stay, the rest are dropped. */
+  rotateNetwork?(members?: string[]): Promise<{ members: number }>
   networkInfo?(): Promise<{ name: string; members: number; rotated_at_ms: number | null; listed: number; waiting: string[] }>
   /** Per-peer alive/contact history for the Peers page (hosts that keep it). */
   peersHistory?(): Promise<PeersHistory>

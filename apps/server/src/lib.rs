@@ -908,6 +908,11 @@ async fn set_peer_required(
 }
 
 #[derive(Deserialize)]
+struct RotateBody {
+    members: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
 struct EndpointBody {
     endpoint_id: String,
 }
@@ -985,8 +990,14 @@ async fn network_info(State(state): State<SharedState>) -> Response {
 
 /// `POST /api/network/rotate` — move every device that is let in to a new door secret and a new endpoint key. Whoever is not let in
 /// (removed, never accepted) is not told and cannot find the others.
-async fn rotate_network(State(state): State<SharedState>) -> Response {
-    match state.node.rotate_network().await {
+///
+/// Body `{"members": [endpoint ids]}` keeps only those peers (this device always stays); the others are dropped. No body keeps everyone.
+async fn rotate_network(State(state): State<SharedState>, body: Option<Json<RotateBody>>) -> Response {
+    let result = match body.and_then(|Json(b)| b.members) {
+        Some(keep) => state.node.rotate_network_keeping(&keep).await,
+        None => state.node.rotate_network().await,
+    };
+    match result {
         Ok(n) => Json(json!({ "ok": true, "members": n })).into_response(),
         Err(e) => internal(e),
     }

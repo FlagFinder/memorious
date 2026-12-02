@@ -986,6 +986,8 @@ export function StatusView() {
   const [ticketIn, setTicketIn] = useState('')
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [rotateKeep, setRotateKeep] = useState<Record<string, boolean> | null>(null)
+  const [rotating, setRotating] = useState(false)
   const [downloads, setDownloads] = useState<DownloadFile[]>([])
 
   const [history, setHistory] = useState<PeerHistory[] | undefined>(undefined)
@@ -1132,17 +1134,43 @@ export function StatusView() {
         )}
         {syncMsg && <p className="hint" style={{ margin: 0 }}>{syncMsg}</p>}
         {api.rotateNetwork && (
-          <div className="net-row">
-            <button
-              className="ghost"
-              onClick={() => {
-                if (window.confirm('Rotate the network? Every device that is let in moves to a new secret and new address. Devices that are offline keep being tried at their old address until they come back. Anyone not let in loses the network.')) {
-                  void api.rotateNetwork!().then(refresh)
-                }
-              }}
-            >
-              rotate network
-            </button>
+          <div className="net-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+            {!rotateKeep ? (
+              <button className="ghost" onClick={() => setRotateKeep(Object.fromEntries((status.peers ?? []).map((p) => [p.endpoint_id, true])))}>
+                rotate network…
+              </button>
+            ) : (
+              <>
+                <p className="hint" style={{ margin: 0 }}>
+                  Choose the devices that stay. They move to a new secret and address; devices that are offline are tried at their old address until they
+                  return. Unchecked devices are dropped and lose the network. This device always stays.
+                </p>
+                {(status.peers ?? []).map((p) => (
+                  <label key={p.endpoint_id} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <input
+                      type="checkbox"
+                      checked={rotateKeep[p.endpoint_id] !== false}
+                      onChange={(e) => setRotateKeep({ ...rotateKeep, [p.endpoint_id]: e.target.checked })}
+                    />
+                    {(p.device_id && names[p.device_id]) || shortId(p.device_id ?? p.endpoint_id)}
+                  </label>
+                ))}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    className="ghost danger"
+                    disabled={rotating}
+                    onClick={() => {
+                      const keep = (status.peers ?? []).filter((p) => rotateKeep[p.endpoint_id] !== false).map((p) => p.endpoint_id)
+                      setRotating(true)
+                      void api.rotateNetwork!(keep).then(() => { setRotateKeep(null); return refresh() }).finally(() => setRotating(false))
+                    }}
+                  >
+                    {rotating ? 'rotating…' : `rotate, keeping ${(status.peers ?? []).filter((p) => rotateKeep[p.endpoint_id] !== false).length + 1} devices`}
+                  </button>
+                  <button className="ghost" disabled={rotating} onClick={() => setRotateKeep(null)}>cancel</button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </section>
