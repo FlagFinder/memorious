@@ -116,6 +116,7 @@ export class CanvasController {
     return Number.isFinite(this.rangeTo)
   }
   setRange(from: number, to: number) {
+    if (from === this.rangeFrom && to === this.rangeTo) return // the same range again must not redraw (it would wipe a stroke in progress)
     this.rangeFrom = from
     this.rangeTo = to
     this.others.clear()
@@ -333,8 +334,12 @@ export class CanvasController {
     this.sel = null
     this.rebuild()
   }
+  private monthsWatched = false
   setVisibleMonths(ms: string[]) {
-    this.visibleMonths = ms.filter((m) => m !== this.month)
+    const next = ms.filter((m) => m !== this.month)
+    if (this.monthsWatched && next.length === this.visibleMonths.length && next.every((m, i) => m === this.visibleMonths[i])) return
+    this.monthsWatched = true
+    this.visibleMonths = next
     this.data.watch(this.visibleMonths, this.month)
     this.rebuild()
   }
@@ -538,6 +543,12 @@ export class CanvasController {
     this.drawImages(imgs, this.items)
     this.buf.clear(this.view)
     this.stampAll(this.items)
+    const lv = this.live
+    if (lv) {
+      // a stroke is being drawn: stamp it again after what is logged, or the redraw would wipe it until the pen lifts
+      lv.stamper = new Stamper(this.buf, lv)
+      for (const p of lv.pts) lv.stamper.push(p)
+    }
     ink.clearRect(0, 0, W, H)
     this.buf.flush(ink, this.layers)
     this.stamped = this.lift ? [] : this.events.map(this.sig)
