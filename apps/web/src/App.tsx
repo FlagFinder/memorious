@@ -41,7 +41,7 @@ function useSyncHealth(active: boolean) {
     let stop = false
     // just the health slice where the server has one: this polls all the time and must stay cheap
     const load = () =>
-      (api.statusPart ? api.statusPart('health') : api.status())
+      (api.statusPart ? api.statusPart('health').catch(() => api.status()) : api.status())
         .then((s) => {
           if (stop) return
           const color = (s.health?.color ?? 'green') as Health

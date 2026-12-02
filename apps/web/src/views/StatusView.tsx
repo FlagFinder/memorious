@@ -1012,18 +1012,33 @@ export function StatusView() {
       done++
       if (runId.current === id) setProgress(done >= slices.length ? null : { done, total: slices.length })
     }
-    return Promise.all(
-      slices.map((name) =>
-        part(name)
-          .then((p) => {
-            if (runId.current === id) merge(p)
-          })
-          .catch(() => {
-            if (name === 'core' && runId.current === id) setError(true)
-          })
-          .finally(finish),
-      ),
-    ).then(() => undefined)
+    // A server without the slice endpoints answers them with the page itself: then load the whole status the old way.
+    const whole = () =>
+      api.status().then((st) => {
+        if (runId.current === id) { setStatus(st); setProgress(null) }
+      })
+    return part('core')
+      .then(
+        (c) => {
+          if (runId.current === id) merge(c)
+          finish()
+          return Promise.all(
+            slices.slice(1).map((name) =>
+              part(name)
+                .then((p) => {
+                  if (runId.current === id) merge(p)
+                })
+                .catch(() => {})
+                .finally(finish),
+            ),
+          )
+        },
+        () => whole(),
+      )
+      .then(() => undefined)
+      .catch(() => {
+        if (runId.current === id) { setError(true); setProgress(null) }
+      })
   }
 
   useEffect(() => {
