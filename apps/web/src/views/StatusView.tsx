@@ -1149,19 +1149,15 @@ export function StatusView() {
         )}
         {syncMsg && <p className="hint" style={{ margin: 0 }}>{syncMsg}</p>}
         {api.rotateNetwork && (
-          <div className="net-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+          <div className="net-row rotate-row">
             {!rotateKeep ? (
               <button className="ghost" onClick={() => setRotateKeep(Object.fromEntries((status.peers ?? []).map((p) => [p.endpoint_id, true])))}>
                 rotate network…
               </button>
             ) : (
               <>
-                <p className="hint" style={{ margin: 0 }}>
-                  Choose the devices that stay. They move to a new secret and address; devices that are offline are tried at their old address until they
-                  return. Unchecked devices are dropped and lose the network. This device always stays.
-                </p>
                 {(status.peers ?? []).map((p) => (
-                  <label key={p.endpoint_id} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <label key={p.endpoint_id} className="rotate-pick">
                     <input
                       type="checkbox"
                       checked={rotateKeep[p.endpoint_id] !== false}
@@ -1170,7 +1166,7 @@ export function StatusView() {
                     {(p.device_id && names[p.device_id]) || shortId(p.device_id ?? p.endpoint_id)}
                   </label>
                 ))}
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div className="rotate-actions">
                   <button
                     className="ghost danger"
                     disabled={rotating}
