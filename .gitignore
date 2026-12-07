@@ -13,7 +13,7 @@ downloads/
 result
 
 # journal copies and backups made by hand (never commit data)
-data.*/
+data.*
 data-*/
 *.sqlite
 *.sqlite-shm
