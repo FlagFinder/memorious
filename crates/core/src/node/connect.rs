@@ -166,7 +166,7 @@ fn about(channel: &str) -> &'static str {
 }
 
 fn summarize(addr: &EndpointAddr) -> String {
-    let relays: Vec<String> = addr.relay_urls().map(|u| u.to_string()).collect();
+    let relays: Vec<String> = addr.relay_urls().map(|u| u.to_string().replace("./", "/")).collect();
     let ips: Vec<String> = addr.ip_addrs().map(|a| a.to_string()).collect();
     if relays.is_empty() && ips.is_empty() {
         return "id only".into();
@@ -182,7 +182,7 @@ fn summarize(addr: &EndpointAddr) -> String {
 }
 
 fn list(addr: &EndpointAddr) -> Vec<String> {
-    let mut v: Vec<String> = addr.relay_urls().map(|u| format!("relay {u}")).collect();
+    let mut v: Vec<String> = addr.relay_urls().map(|u| format!("relay {}", u.to_string().replace("./", "/"))).collect();
     v.extend(addr.ip_addrs().map(|a| format!("direct {a}")));
     v
 }
@@ -238,6 +238,14 @@ fn settings_relay_addrs(id: EndpointId, urls: &[String]) -> Vec<EndpointAddr> {
 #[cfg(test)]
 mod settings_relay_tests {
     use super::*;
+
+    #[test]
+    fn ages_read_like_a_person_would_say_them() {
+        assert_eq!(fmt_age(3), "3 s");
+        assert_eq!(fmt_age(600), "10 min");
+        assert_eq!(fmt_age(146_958), "41 h");
+        assert_eq!(fmt_age(313_939), "4 d");
+    }
 
     #[test]
     fn remembered_relays_are_dropped_and_ip_addresses_kept() {
@@ -568,7 +576,7 @@ impl Node {
         }
         for c in self.journal.addr_cache(endpoint_id) {
             if let Ok(a) = c.addr.to_addr() {
-                on_file.push(format!("worked via {} {} s ago ({} ms): {}", c.channel, (unix_now_ms() - c.at_ms) / 1000, c.rtt_ms, summarize(&a)));
+                on_file.push(format!("worked via {}, {} ago ({} ms): {}", c.channel, fmt_age((unix_now_ms() - c.at_ms) / 1000), c.rtt_ms, summarize(&a)));
             }
         }
         if on_file.is_empty() {
@@ -672,45 +680,73 @@ impl Node {
 }
 
 impl ProbeReport {
-    /// The report as plain text, for terminals and the phone.
+    /// The report as plain text, for terminals and the phone: the verdict first, then what was tried, then history (repeats folded).
     pub fn to_text(&self) -> String {
         let mut s = String::new();
         s.push_str(&format!("Debug network — peer {}\n", self.peer));
         if let Some(d) = &self.device {
             s.push_str(&format!("device {d}\n"));
         }
+        let ok = self.channels.iter().any(|c| c.ok);
+        s.push_str(&format!("\n{} {}\n", if ok { "✓" } else { "✗" }, self.summary));
         s.push_str("\nThis device\n");
         for l in &self.local {
             s.push_str(&format!("  {l}\n"));
         }
-        s.push_str("\nOn file for the peer\n");
-        for l in &self.on_file {
-            s.push_str(&format!("  {l}\n"));
+        if !self.on_file.is_empty() {
+            s.push_str("\nWhat we remember about the peer\n");
+            for l in &self.on_file {
+                s.push_str(&format!("  {l}\n"));
+            }
         }
         s.push_str("\nChannels, tried one at a time\n");
         for c in &self.channels {
-            s.push_str(&format!("  {} {} — {}\n", if c.ok { "✓" } else { "✗" }, c.channel, c.about));
+            s.push_str(&format!("  {} {}  ({} ms)\n", if c.ok { "✓" } else { "✗" }, c.channel, c.took_ms));
+            s.push_str(&format!("      {}\n", c.about));
             for f in &c.found {
-                s.push_str(&format!("      found {f}\n"));
+                s.push_str(&format!("      found: {f}\n"));
             }
-            s.push_str(&format!("      {} ({} ms)\n", c.outcome, c.took_ms));
+            s.push_str(&format!("      → {}\n", c.outcome));
         }
-        s.push_str(&format!("\n{}\n", self.summary));
         if !self.recent.is_empty() {
-            s.push_str("\nLast real syncs, newest first\n");
-            for r in &self.recent {
+            s.push_str("\nRecent real syncs (newest first; identical runs folded)\n");
+            let now = unix_now_ms();
+            let key = |r: &ConnectReport| (r.winner.clone(), r.attempts.iter().map(|a| (a.channel.clone(), a.target.clone(), a.ok)).collect::<Vec<_>>());
+            let mut i = 0;
+            while i < self.recent.len() {
+                let mut j = i + 1;
+                while j < self.recent.len() && key(&self.recent[j]) == key(&self.recent[i]) {
+                    j += 1;
+                }
+                let r = &self.recent[i];
+                let when = if j - i > 1 {
+                    format!("{}× between {} and {} ago", j - i, fmt_age((now - self.recent[i].at_ms) / 1000), fmt_age((now - self.recent[j - 1].at_ms) / 1000))
+                } else {
+                    format!("{} ago", fmt_age((now - r.at_ms) / 1000))
+                };
                 s.push_str(&format!(
-                    "  {} s ago: {} in {} ms\n",
-                    (unix_now_ms() - r.at_ms) / 1000,
+                    "  {when}: {}, {} ms\n",
                     r.winner.as_deref().map(|w| format!("connected via {w}")).unwrap_or_else(|| "no channel connected".into()),
                     r.total_ms
                 ));
                 for a in &r.attempts {
-                    s.push_str(&format!("      {} {} — {} ({} ms)\n", a.channel, a.target, a.outcome, a.took_ms));
+                    s.push_str(&format!("      {} {} — {}\n", a.channel, a.target, a.outcome));
                 }
+                i = j;
             }
         }
         s
+    }
+}
+
+/// Seconds as a short human age: "42 s", "5 min", "3 h", "2 d".
+pub(super) fn fmt_age(secs: i64) -> String {
+    let secs = secs.max(0);
+    match secs {
+        0..=89 => format!("{secs} s"),
+        90..=5399 => format!("{} min", (secs + 30) / 60),
+        5400..=172_799 => format!("{} h", (secs + 1800) / 3600),
+        _ => format!("{} d", (secs + 43_200) / 86_400),
     }
 }
 

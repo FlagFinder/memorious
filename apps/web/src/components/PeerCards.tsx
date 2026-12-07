@@ -358,6 +358,7 @@ export function PeerCards({ status, history, now, nameOf, renderTools, buildText
 function NetworkDebug({ peer, onProbe }: { peer: PeerInfo; onProbe?: (endpointId: string) => Promise<string> }) {
   const [text, setText] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
   const c = peer.connect
   return (
     <div className="pc-debug" style={{ marginTop: 10 }}>
@@ -386,6 +387,20 @@ function NetworkDebug({ peer, onProbe }: { peer: PeerInfo; onProbe?: (endpointId
           }}
         >
           {busy ? 'trying every channel…' : 'debug network'}
+        </button>
+      )}
+      {text && (
+        <button
+          className="ghost"
+          style={{ marginLeft: 8 }}
+          onClick={() => {
+            void navigator.clipboard.writeText(text).then(() => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            })
+          }}
+        >
+          {copied ? 'copied' : 'copy'}
         </button>
       )}
       {text && <pre className="pc-debug-out" style={{ whiteSpace: 'pre-wrap', fontSize: 12, marginTop: 8, overflowX: 'auto' }}>{text}</pre>}
