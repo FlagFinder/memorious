@@ -516,3 +516,44 @@ async fn a_journal_with_only_a_photo_and_no_proof_event_is_joined_with_its_corre
     let (b, _used) = run_join(a.clone(), dir.path().join("b"), ticket, "pw", true, None).await.expect("the correct password joins");
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_slow_accept_never_turns_into_a_wrong_password() {
+    use memorious_core::node::{join_progress, AskState};
+    let _one_at_a_time = ASKING.lock().await;
+    let dir = tempdir().unwrap();
+    let ja = strict(&dir.path().join("a"));
+    ja.capture_text("hello").unwrap();
+    let a = std::sync::Arc::new(Node::spawn(ja).await.unwrap());
+    let ticket = a.ticket().unwrap();
+    let owner = a.clone();
+    let watcher = tokio::spawn(async move {
+        let mut asked_for_password = false;
+        let mut saw_knocking = false;
+        let started = std::time::Instant::now();
+        let mut accepted = false;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if let Some(p) = join_progress() {
+                saw_knocking |= p.state == AskState::Knocking;
+                asked_for_password |= p.state == AskState::NeedsPasscode;
+            }
+            // the owner takes its time
+            if !accepted && started.elapsed() > std::time::Duration::from_secs(14) {
+                if let Some(k) = owner.journal().knocks(memorious_core::store::now_ms()).unwrap().first() {
+                    owner.accept_knock(&k.endpoint_id).unwrap();
+                    accepted = true;
+                }
+            }
+            if accepted && started.elapsed() > std::time::Duration::from_secs(18) {
+                return (saw_knocking, asked_for_password);
+            }
+        }
+    });
+    let r = Node::pair_from_ticket_prompting(&dir.path().join("b"), &ticket, "pw", true).await;
+    let (saw_knocking, asked_for_password) = watcher.await.unwrap();
+    assert!(r.is_ok(), "joins once accepted: {:?}", r.err().map(|e| format!("{e:#}")));
+    assert!(saw_knocking, "the joiner showed that it was waiting for the accept");
+    assert!(!asked_for_password, "a slow accept must never look like a wrong password");
+    r.unwrap().0.shutdown().await;
+}

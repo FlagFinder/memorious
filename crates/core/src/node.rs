@@ -74,8 +74,17 @@ impl std::error::Error for Knocking {}
 
 /// A failed attempt that is just "the other device is not there (yet)": worth retrying while asking to join.
 fn is_unreachable(e: &anyhow::Error) -> bool {
-    let m = format!("{e:#}");
-    m.contains("peer unreachable") || m.contains("device unreachable") || m.contains("connect to peer")
+    let m = format!("{e:#}").to_lowercase();
+    m.contains("peer unreachable")
+        || m.contains("device unreachable")
+        || m.contains("connect to peer")
+        // The other device's app was suspended or restarted while we waited (a locked screen, say): the connection is dropped without
+        // a reason. Nothing is wrong with the password; keep asking.
+        || m.contains("closed by peer")
+        || m.contains("connection lost")
+        || m.contains("reset by peer")
+        || m.contains("timed out")
+        || m.contains("closed the connection")
 }
 
 /// The peer closed the connection because our door secret was not the one it expects.
@@ -3465,6 +3474,14 @@ mod tests {
         let a = load_join_identity(&root).expect("a fresh install must be able to keep its identity");
         assert_eq!(a, load_join_identity(&root).unwrap(), "kept, not regenerated");
         assert!(load_join_device(&root).unwrap().starts_with("dev-"));
+    }
+
+    #[test]
+    fn a_dropped_connection_while_asking_is_retried_not_fatal() {
+        for m in ["Connection lost: closed by peer: 0", "connection lost: timed out", "the other device closed the connection during the handshake"] {
+            assert!(is_unreachable(&anyhow::anyhow!(m.to_string())), "{m}");
+        }
+        assert!(!is_unreachable(&anyhow::anyhow!("protocol violation: expected Challenge")));
     }
 
     #[test]
