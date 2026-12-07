@@ -60,6 +60,10 @@
             cargoBuildFlags = [ "-p" "memorious-server" ];
             postInstall = ''
               mkdir -p $out/share/memorious
+              if [ ! -d ${self}/apps/web/dist ]; then
+                echo "apps/web/dist is no longer committed: this package needs a derivation that builds the web UI (apps/web, bun run build)" >&2
+                exit 1
+              fi
               cp -r ${self}/apps/web/dist $out/share/memorious/web
             '';
           });

@@ -23,8 +23,7 @@ apps/desktop/linux/ Native GTK 4/libadwaita Linux shell
 apps/desktop/src-tauri/ Existing macOS/Windows shell
 ```
 
-The native iOS app lives in a separate private repo (`memorious-ios`); it builds
-against this repo's `crates/mobile` via UniFFI.
+`crates/mobile` exposes the engine to native mobile apps via UniFFI.
 
 ## Quick start
 
@@ -83,5 +82,4 @@ for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
 dual licensed as above, without any additional terms or conditions.
 
 The **Memorious** name and branding are not covered by these licenses — forks
-and derived products must use a different name. The native iOS app is a
-separate, proprietary product built on this engine.
+and derived products must use a different name.

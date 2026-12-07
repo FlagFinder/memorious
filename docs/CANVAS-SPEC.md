@@ -5,7 +5,7 @@ device looks the same and behaves the same on every other. Normative words: MUST
 
 This is the contract; `docs/CANVAS.md` describes the web client and `docs/CANVAS-SYNC.md` the sync design (read it for the
 reasons). The reference implementation is `apps/web/src/canvas/` (`ink.ts` render, `oplog.ts` log, `select.ts` fold). Where this
-spec and the reference disagree, fix one of them — they should not drift. The iOS client (`memorious-mobile`) ports the same
+spec and the reference disagree, fix one of them — they should not drift. The native iOS client ports the same
 three files; the shared **golden vectors** (§9) keep the ports honest.
 
 ## 1. Concept

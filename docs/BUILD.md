@@ -13,7 +13,7 @@ cargo test -p memorious-desktop                                        # separat
 - **Do not run `cargo test --workspace` casually.** A full debug build of every crate
   (tauri included) is ~20GB of `target/` and has filled this machine's disk three times.
   Test per-package; `cargo clean` between big builds when disk is tight
-  (`cargo clean --profile dev` keeps the release artifacts devhost needs).
+  (`cargo clean --profile dev` keeps the release artifacts a local dev proxy needs).
 - **Never pipe long cargo runs through `grep | head`** — the closed pipe can wedge the run
   indefinitely. Redirect to a log file and grep that.
 - The dev profile uses `opt-level = 1` (workspace root) because iroh/QUIC are unusable
@@ -44,8 +44,8 @@ cd apps/web && bun install && bun run build     # tsc + vite → dist/
 cargo build --release -p memorious-server
 ```
 
-The release binary is what devhost runs — after any `cargo clean`, rebuild it **before**
-`devhost restart memorious` (the running process survives on a deleted inode; a restart
+The release binary is what a local dev proxy runs — after any `cargo clean`, rebuild it **before**
+restarting the dev server (the running process survives on a deleted inode; a restart
 without the binary present fails).
 
 ## Native Linux desktop (`apps/desktop/linux`)
@@ -80,19 +80,9 @@ The Tauri shell remains for these platforms during the native transition. Tests 
 Tauri’s mock runtime. The macOS journal lives under
 `~/Library/Application Support/app.memorious/journal`.
 
-## iOS (private repo `memorious-mobile`)
+## Mobile bindings
 
-The iOS app is proprietary — separate private repo (github.com/ponelat/memorious-mobile),
-checked out as a sibling of this repo. Its `ios/build.sh` builds the engine from this
-repo, located as `../../memorious` by default (`ENGINE_DIR` overrides).
-
-```bash
-cd ../memorious-mobile/ios
-./build.sh --device             # rust for sim+device, uniffi Swift bindings, XCFramework
-xcodegen generate
-xcodebuild -project Memorious.xcodeproj -scheme Memorious \
-  -destination 'generic/platform=iOS' -derivedDataPath build build
-```
+`crates/mobile` is built into an XCFramework (iOS) by the app that consumes it; it is not built from this repo.
 
 - Bindings are generated in library mode from a **host** dylib; regenerate whenever
   `crates/mobile`'s exported surface changes.
@@ -128,7 +118,7 @@ restart needed after rebuilding artifacts.
 The Linux musl CLI here is also what an eventual AUR `memorious-bin` package would install
 directly — see `docs/AUR.md` for the packaging plan.
 
-## Cross-compiling (musl, EC2 deploys, etc.)
+## Cross-compiling (musl, server deploys, etc.)
 
 ```bash
 ./scripts/cross-build.sh <target-triple> <bin>[:<package>] [<bin>[:<package>] ...]
@@ -142,7 +132,7 @@ directly. It builds one target triple at a time, copies the resulting binaries t
 immediately — a `target/x86_64-unknown-linux-musl` or `target/aarch64-apple-ios*` left
 sitting around after a deploy is exactly what has filled this machine's disk before.
 `make-downloads.sh`'s Linux CLI builds already go through it; do the same for one-off
-deploys (e.g. the EC2 peers in the owner's private ops runbook).
+deploys.
 
 ## Linux background capture
 

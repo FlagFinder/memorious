@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| "4600".into())
         .parse()
         .context("bad PORT")?;
-    // Default loopback-only (devhost/Caddy share this host's network namespace
+    // Default loopback-only (a local reverse proxy shares this host's network namespace
     // on the Mac, so 127.0.0.1 is the deliberate trust boundary for the
     // passcode guard's X-Forwarded-For check). A container deployment where
     // the reverse proxy is a separate container needs HOST=0.0.0.0 — still not
@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
     memorious_server::eph_relay::spawn(state.clone());
     let router = app(state.clone(), web_dist);
 
-    // devhost proxies 127.0.0.1; bind IPv4 explicitly (Caddy won't reach [::1]).
+    // a local reverse proxy dials 127.0.0.1; bind IPv4 explicitly (it won't reach [::1]).
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     tracing::info!("http on http://{host}:{port}");
     let shutdown_state = state.clone();

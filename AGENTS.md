@@ -58,11 +58,7 @@ docs/              build + deploy context
 scripts/           make-downloads.sh (hosted app builds)
 ```
 
-This repo is open source (MIT OR Apache-2.0; see README §License). The native iOS app is
-proprietary and lives in the separate **private** repo github.com/ponelat/memorious-mobile,
-checked out as a sibling of this repo; it builds `MemoriousCore.xcframework` from this
-repo's `crates/mobile` via its own `ios/build.sh` (default engine path: `../../memorious`).
-Never move paid-app code into this repo.
+This repo is open source (MIT OR Apache-2.0; see README §License). `crates/mobile` is the UniFFI surface that mobile apps build against; app code does not belong here.
 
 Keep the core deep and the shells thin: if logic could live in `crates/core`, it must.
 The web UI seam is `apps/web/src/api/types.ts` (`JournalApi`) — browser implements it with
@@ -84,7 +80,6 @@ dispatcher for both embedded and background operation. The wire shape for entrie
 
 ## Environment notes
 
-- Dev machine: macOS (Apple Silicon). Dev hosting via the owner's local `devhost` CLI.
 - v1 is the PocketBase predecessor; its `GET /api/export` feeds `memorious import-v1`.
   The owner's real import sits in `./data-v1-import/` (gitignored).
 - Git identity: clawjungle. Commit style: `type(scope): summary`.

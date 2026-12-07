@@ -1445,7 +1445,7 @@ async fn restart_node(state: &AppState) -> Result<Node> {
 /// 2026-09-18) on the theory that reusing `main.rs`'s startup path beat
 /// teaching every handler and background task to tolerate a swapped-out
 /// `Node`. That theory didn't survive contact with reality: the Mac dev
-/// app doesn't restart itself (devhost's `availability.restart` is off by
+/// app doesn't restart itself (the local process supervisor's restart is off by
 /// design) and has no ticket to rejoin with even if it did, so a real
 /// reset left the founding device dead until someone ran the CLI by hand
 /// to rejoin it — see the incident note in LOG.md. `RouterState` (above)
@@ -1537,7 +1537,7 @@ struct SetupJoinBody {
     password: Option<String>,
     /// Set explicitly right after joining rather than left to arrive with
     /// the rest of the synced log — same belt-and-braces reasoning as the
-    /// EC2 peers' compose entrypoint (`docs/DEPLOY.md`): this device is
+    /// a container entrypoint for an always-on peer: this device is
     /// usable immediately instead of waiting on one specific event.
     passcode: String,
 }
