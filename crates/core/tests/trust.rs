@@ -488,3 +488,31 @@ async fn real_journal_can_be_joined_with_its_password() {
     assert!(r.unwrap().is_ok());
     let _ = person.await;
 }
+
+#[tokio::test]
+async fn a_journal_with_photos_and_text_is_joined_with_its_correct_password() {
+    use memorious_core::event::MediaKind;
+    let _one_at_a_time = ASKING.lock().await;
+    let dir = tempdir().unwrap();
+    let ja = strict(&dir.path().join("a"));
+    ja.capture_text("hello").unwrap();
+    let a = std::sync::Arc::new(Node::spawn(ja).await.unwrap());
+    a.capture_blob(MediaKind::Photo, vec![1, 2, 3, 4]).await.unwrap(); // wrapped under the creator's content root
+    let ticket = a.ticket().unwrap();
+    let (b, used) = run_join(a.clone(), dir.path().join("b"), ticket, "pw", true, None).await.expect("the correct password joins");
+    assert_eq!(used, "pw");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_journal_with_only_a_photo_and_no_proof_event_is_joined_with_its_correct_password() {
+    use memorious_core::event::MediaKind;
+    let _one_at_a_time = ASKING.lock().await;
+    let dir = tempdir().unwrap();
+    let ja = strict(&dir.path().join("a"));
+    let a = std::sync::Arc::new(Node::spawn(ja).await.unwrap());
+    a.capture_blob(MediaKind::Photo, vec![9, 9, 9]).await.unwrap();
+    let ticket = a.ticket().unwrap();
+    let (b, _used) = run_join(a.clone(), dir.path().join("b"), ticket, "pw", true, None).await.expect("the correct password joins");
+    b.shutdown().await;
+}
