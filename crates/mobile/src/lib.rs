@@ -118,10 +118,24 @@ fn ensure_phone_retention(journal: &Journal) -> Result<()> {
 /// build exists.
 const DEFAULT_DEVICE_NAME: &str = "iPhone";
 
+/// The engine's own log lines (why a peer was refused, which channel failed) go to stderr, where `devicectl ... --console` and Xcode
+/// read them. Nothing is stored on the device. Set once, from whichever entry point runs first.
+fn init_logging() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_env_filter(tracing_subscriber::EnvFilter::new("warn,memorious_core=info"))
+            .try_init();
+    });
+}
+
 /// The app keeps the master password in the iOS Keychain and passes it on
 /// every open — the engine re-derives keys each time (a few hundred ms).
 #[uniffi::export]
 pub fn open_journal(dir: String, password: String) -> Result<Arc<MobileJournal>> {
+    init_logging();
     let journal = Journal::open(&PathBuf::from(dir), &password)?;
     journal.ensure_device_name(DEFAULT_DEVICE_NAME)?;
     journal.ensure_peer_join()?;
@@ -135,6 +149,7 @@ pub fn open_journal(dir: String, password: String) -> Result<Arc<MobileJournal>>
 /// device never makes a connection (no relay, no address lookup, no local discovery) until the owner turns the network on.
 #[uniffi::export]
 pub fn init_fresh(dir: String, password: String, networked: bool) -> Result<Arc<MobileJournal>> {
+    init_logging();
     let journal = Journal::init(&PathBuf::from(dir), &password)?;
     if !networked {
         journal.set_net_config(&memorious_core::node::NetConfig::offline())?;
@@ -196,6 +211,7 @@ pub fn cancel_join() {
 /// runs that in the background so joining isn't blocked by the media fetch.
 #[uniffi::export]
 pub fn join_ticket(dir: String, ticket: String, password: String, lan: bool, internet: bool) -> Result<Arc<MobileJournal>> {
+    init_logging();
     use memorious_core::node::NetConfig;
     // The channels this device joins over. The node starts with them, so the join itself stays on them.
     let net = match (lan, internet) {

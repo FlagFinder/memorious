@@ -432,3 +432,59 @@ async fn an_accept_or_a_removal_made_at_one_door_holds_at_all_of_them() {
     b.shutdown().await;
     c.shutdown().await;
 }
+
+/// Manual check against a copy of a real journal made by an older build:
+/// `MEM_REAL_JOURNAL=/path/to/data MEM_REAL_PASSWORD=... cargo test -p memorious-core --test trust real_journal -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn real_journal_can_be_joined_with_its_password() {
+    use memorious_core::node::{join_progress, provide_passcode, AskState};
+    let _one_at_a_time = ASKING.lock().await;
+    let (Ok(src), Ok(pw)) = (std::env::var("MEM_REAL_JOURNAL"), std::env::var("MEM_REAL_PASSWORD")) else { return };
+    let dir = tempdir().unwrap();
+    let a_root = dir.path().join("a");
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let (f, t) = (e.path(), to.join(e.file_name()));
+            if f.is_dir() { copy(&f, &t) } else { std::fs::copy(&f, &t).unwrap(); }
+        }
+    }
+    copy(std::path::Path::new(&src), &a_root);
+    let ja = Journal::open(&a_root, &pw).unwrap();
+    ja.set_require_approval(true).unwrap();
+    ja.set_net_config(&memorious_core::node::NetConfig::lan_only()).unwrap();
+    let a = std::sync::Arc::new(Node::spawn(ja).await.unwrap());
+    let ticket = a.ticket().unwrap();
+    let owner = a.clone();
+    let typed = pw.clone();
+    let person = tokio::spawn(async move {
+        let (mut accepted, mut provided) = (false, false);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let ks = owner.journal().knocks(memorious_core::store::now_ms()).unwrap();
+            if let (false, Some(k)) = (accepted, ks.first()) {
+                println!("owner sees a knock");
+                owner.accept_knock(&k.endpoint_id).unwrap();
+                accepted = true;
+            }
+            if let (false, Some(p)) = (provided, join_progress()) {
+                if p.state == AskState::NeedsPasscode {
+                    println!("joiner asks for the password (wrong={})", p.wrong_passcode);
+                    provide_passcode(typed.clone());
+                    provided = true;
+                }
+            }
+            if provided && accepted { return; }
+        }
+    });
+    let r = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        Node::pair_from_ticket_prompting(&dir.path().join("b"), &ticket, "pending-123", false),
+    )
+    .await;
+    println!("join result: {:?}", r.as_ref().map(|x| x.as_ref().map(|_| "ok").map_err(|e| format!("{e:#}"))));
+    assert!(r.unwrap().is_ok());
+    let _ = person.await;
+}
