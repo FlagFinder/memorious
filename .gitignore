@@ -11,3 +11,10 @@ data-v1-import/
 downloads/
 /dist/
 result
+
+# journal copies and backups made by hand (never commit data)
+data.*/
+data-*/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
