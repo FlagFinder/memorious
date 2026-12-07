@@ -10,7 +10,7 @@
 //! | `bonjour`| the peer announced itself on this network (DNS-SD `_memorious._udp`)      |
 //! | `lan`    | iroh's own local-network discovery (mDNS): direct addresses only          |
 //! | `dns`    | public address lookup (n0 DNS/pkarr): home relay and direct addresses     |
-//! | `relay`  | the home relay alone, from any relay URL we know, no direct addresses     |
+//! | `settings` | each relay in this device's settings, relay-only; relays remembered from handshakes are ignored |
 //! | `auto`   | the id alone: iroh's own lookup and hole punching decide                  |
 //!
 //! `connect_ladder` starts the channels in that order, each [`STAGGER`] after the one before, and the first to connect wins; the others
@@ -138,7 +138,7 @@ enum Plan {
 }
 
 /// The order channels are listed in, for the report.
-const ORDER: [&str; 8] = ["given", "recent", "known", "bonjour", "lan", "dns", "relay", "auto"];
+const ORDER: [&str; 8] = ["given", "recent", "known", "bonjour", "lan", "dns", "settings", "auto"];
 
 impl Plan {
     fn name(&self) -> &'static str {
@@ -159,7 +159,7 @@ fn about(channel: &str) -> &'static str {
         "bonjour" => "the peer announced itself on this network (DNS-SD, service _memorious._udp)",
         "lan" => "iroh's own local-network discovery (mDNS), direct addresses only",
         "dns" => "public address lookup (n0 DNS / pkarr): home relay and direct addresses",
-        "relay" => "the peer's home relay alone, no direct addresses",
+        "settings" => "a relay from this device's network settings, assumed to be the peer's home relay too (no direct addresses)",
         "auto" => "the id alone: iroh's own lookup and hole punching decide",
         _ => "",
     }
@@ -214,6 +214,56 @@ impl Journal {
     }
 }
 
+/// The address with every relay URL removed; only IP:port candidates stay.
+fn direct_only(a: &EndpointAddr) -> EndpointAddr {
+    let mut out = EndpointAddr::new(a.id);
+    for t in a.addrs.iter().filter(|t| matches!(t, TransportAddr::Ip(_))) {
+        out.addrs.insert(t.clone());
+    }
+    out
+}
+
+/// One relay-only address per configured relay URL (unparsable URLs are skipped).
+fn settings_relay_addrs(id: EndpointId, urls: &[String]) -> Vec<EndpointAddr> {
+    urls.iter()
+        .filter_map(|u| u.parse::<iroh::RelayUrl>().ok())
+        .map(|url| {
+            let mut a = EndpointAddr::new(id);
+            a.addrs.insert(TransportAddr::Relay(url));
+            a
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod settings_relay_tests {
+    use super::*;
+
+    #[test]
+    fn remembered_relays_are_dropped_and_ip_addresses_kept() {
+        let id = iroh::SecretKey::generate().public();
+        let mut a = EndpointAddr::new(id);
+        a.addrs.insert(TransportAddr::Relay("https://old.example.org".parse().unwrap()));
+        a.addrs.insert(TransportAddr::Ip("192.0.2.1:1234".parse().unwrap()));
+        let d = direct_only(&a);
+        assert_eq!(d.relay_urls().count(), 0);
+        assert_eq!(d.ip_addrs().count(), 1);
+    }
+
+    #[test]
+    fn every_configured_relay_becomes_a_relay_only_address() {
+        let id = iroh::SecretKey::generate().public();
+        let urls = vec!["https://relay.memorious.app".to_string(), "not a url".to_string(), "https://relay.example.org".to_string()];
+        let got = settings_relay_addrs(id, &urls);
+        assert_eq!(got.len(), 2, "the bad url is skipped");
+        for a in &got {
+            assert_eq!(a.id, id);
+            assert_eq!(a.relay_urls().count(), 1);
+            assert!(a.ip_addrs().next().is_none(), "relay only");
+        }
+    }
+}
+
 impl Node {
     fn resolvers(&self) -> Resolvers {
         self.resolvers.read().unwrap().clone()
@@ -233,6 +283,10 @@ impl Node {
                 plans.push(Plan::Fixed(name, addr));
             }
         };
+        // Relay URLs remembered from earlier handshakes are ignored: the relays to use are the ones in this device's settings
+        // (the "settings" channel below). Remembered IP:port addresses are still tried; a wrong or hostile one cannot get past the
+        // endpoint-id check of the post-quantum TLS handshake.
+        let given = direct_only(given);
         if !given.addrs.is_empty() {
             push(&mut plans, "given", given.clone());
         }
@@ -248,12 +302,16 @@ impl Node {
         let known = self.stored_peer_addr(&me).ok().flatten();
         if !light {
             for c in self.journal.addr_cache(&me).into_iter().take(CACHE_TRY) {
-                if let Ok(a) = c.addr.to_addr() {
-                    push(&mut plans, "recent", a);
+                if let Ok(a) = c.addr.to_addr().map(|a| direct_only(&a)) {
+                    if !a.addrs.is_empty() {
+                        push(&mut plans, "recent", a);
+                    }
                 }
             }
-            if let Some(a) = known.clone() {
-                push(&mut plans, "known", a);
+            if let Some(a) = known.clone().map(|a| direct_only(&a)) {
+                if !a.addrs.is_empty() {
+                    push(&mut plans, "known", a);
+                }
             }
             if r.has_mdns() {
                 plans.push(Plan::Lan);
@@ -262,19 +320,10 @@ impl Node {
                 plans.push(Plan::Dns);
             }
         }
-        // the home relay alone, from the first relay URL we know of
-        let relay = given
-            .relay_urls()
-            .next()
-            .cloned()
-            .or_else(|| known.as_ref().and_then(|a| a.relay_urls().next().cloned()))
-            .or_else(|| {
-                self.journal.addr_cache(&me).iter().find_map(|c| c.addr.to_addr().ok().and_then(|a| a.relay_urls().next().cloned()))
-            });
-        if let (true, Some(url)) = (full, relay) {
-            let mut a = EndpointAddr::new(id);
-            a.addrs.insert(TransportAddr::Relay(url));
-            push(&mut plans, "relay", a);
+        // every relay in this device's own settings: the peer may well be homed on one it has never been seen on before (it was
+        // rebuilt, its relay changed, or this device's stored addresses are stale). Cheap, so also in the light ladder.
+        for a in settings_relay_addrs(id, &self.journal.net_config().relay_urls_in_use()) {
+            push(&mut plans, "settings", a);
         }
         plans.push(Plan::Fixed("auto", EndpointAddr::new(id)));
         plans
