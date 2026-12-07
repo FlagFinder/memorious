@@ -243,8 +243,16 @@ fn load_join_device(root: &Path) -> Result<String> {
         return Ok(id);
     }
     let id = format!("dev-{}", uuid::Uuid::now_v7().simple());
-    std::fs::write(&path, &id).context("keep the join device id")?;
+    keep_beside(&path, &id, "keep the join device id")?;
     Ok(id)
+}
+
+/// Write a kept file next to the data dir, creating the parent folder first: on a fresh install it does not exist yet.
+fn keep_beside(path: &Path, bytes: impl AsRef<[u8]>, what: &'static str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).context(what)?;
+    }
+    std::fs::write(path, bytes).context(what)
 }
 
 /// Forget the kept identity: the next join arrives as a new endpoint and a new device.
@@ -260,7 +268,7 @@ pub fn load_join_identity(root: &Path) -> Result<[u8; 32]> {
         Ok(b) => b.as_slice().try_into().map_err(|_| anyhow::anyhow!("malformed kept identity")),
         Err(_) => {
             let k = SecretKey::generate().to_bytes();
-            std::fs::write(&path, k).context("keep the join identity")?;
+            keep_beside(&path, k, "keep the join identity")?;
             Ok(k)
         }
     }
@@ -273,7 +281,7 @@ pub fn apply_join_identity(journal: &Journal, root: &Path, create: bool) -> Resu
         Ok(b) => b.as_slice().try_into().map_err(|_| anyhow::anyhow!("malformed kept identity"))?,
         Err(_) if create => {
             let k = SecretKey::generate().to_bytes();
-            std::fs::write(&path, k).context("keep the join identity")?;
+            keep_beside(&path, k, "keep the join identity")?;
             k
         }
         Err(_) => return Ok(()),
@@ -3448,6 +3456,15 @@ mod tests {
             "two captures of one hash must open one blob stream"
         );
         node.shutdown().await;
+    }
+
+    #[test]
+    fn the_join_identity_is_kept_even_when_the_parent_folder_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("fresh-install").join("journal"); // "fresh-install" does not exist yet
+        let a = load_join_identity(&root).expect("a fresh install must be able to keep its identity");
+        assert_eq!(a, load_join_identity(&root).unwrap(), "kept, not regenerated");
+        assert!(load_join_device(&root).unwrap().starts_with("dev-"));
     }
 
     #[test]
