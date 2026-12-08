@@ -1,5 +1,20 @@
 # LOG
 
+## 2026-12-08 (status flight, export runtime)
+
+- **A cancelled or panicked `/api/status` lead left its single-flight slot behind.**
+  Later polls of that slice followed a closed watch and returned 500 until the
+  process restarted. The computation now runs in a detached task, a drop guard
+  removes only that flight (id check, so a newer one stays), and a waiter that
+  sees a closed channel with no value retries a bounded number of times. Still
+  one shared computation per slice; no new cache.
+- **Archive builds ran synchronous zip and file IO on a runtime worker.** The
+  build now runs on the blocking pool. The exporter is unchanged: 64 events per
+  page, media one chunk at a time, written to the part file. One archive at a
+  time, so one blocking thread for the duration, not a thread per request.
+  Start, finish (id, bytes, duration) and failure are logged. The download
+  secret is not.
+
 ## 2026-12-04 (web peer RSS)
 
 - **The always-on peer decoded the whole log, ink included, on paths that run

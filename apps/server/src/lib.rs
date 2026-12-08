@@ -87,8 +87,61 @@ pub struct AppState {
     pub status_cache: std::sync::Mutex<HashMap<String, (std::time::Instant, serde_json::Value)>>,
     /// A slice already being computed. Overlapping polls (the header glyph, an open
     /// status page) wait on this instead of each starting a scan of their own.
-    status_flight: StdMutex<HashMap<String, tokio::sync::watch::Receiver<Option<Result<Option<serde_json::Value>, String>>>>>,
+    status_flight: StdMutex<StatusFlights>,
+    /// Replaces `compute_status` when set. Production leaves it empty; tests
+    /// install a slow or panicking computation.
+    #[cfg(test)]
+    status_test_compute: StdMutex<Option<StatusTestCompute>>,
 }
+
+/// Outcome of one status slice, shared with every request waiting on that flight.
+type StatusOut = std::result::Result<Option<serde_json::Value>, String>;
+
+struct StatusFlight {
+    /// Identifies this flight so a finished lead removes only its own entry.
+    id: u64,
+    rx: tokio::sync::watch::Receiver<Option<StatusOut>>,
+}
+
+struct StatusFlights {
+    next_id: u64,
+    slots: HashMap<String, StatusFlight>,
+}
+
+impl Default for StatusFlights {
+    fn default() -> Self {
+        Self { next_id: 1, slots: HashMap::new() }
+    }
+}
+
+/// Removes this flight when the lead task ends — normal return, panic, or
+/// cancel. A newer flight for the same slice (a different id) is left in place.
+struct StatusFlightGuard {
+    state: SharedState,
+    part: String,
+    id: u64,
+}
+
+impl Drop for StatusFlightGuard {
+    fn drop(&mut self) {
+        let mut book = self.state.status_flight.lock().unwrap_or_else(|p| p.into_inner());
+        if book.slots.get(&self.part).is_some_and(|slot| slot.id == self.id) {
+            book.slots.remove(&self.part);
+        }
+    }
+}
+
+/// A flight that closed without a value (the lead panicked, or its task was
+/// dropped). One request retries this many times, then returns. The slot is
+/// gone either way, so the next request can lead.
+const STATUS_FLIGHT_TRIES: usize = 3;
+
+#[cfg(test)]
+type StatusTestCompute = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<Option<serde_json::Value>, String>> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl AppState {
     pub fn new(node: Node, downloads_dir: Option<PathBuf>, data_dir: PathBuf) -> Self {
@@ -102,6 +155,8 @@ impl AppState {
             exports: Default::default(),
             status_cache: Default::default(),
             status_flight: Default::default(),
+            #[cfg(test)]
+            status_test_compute: Default::default(),
         }
     }
 
@@ -881,52 +936,88 @@ fn cached_status(state: &SharedState, part: &str) -> Option<serde_json::Value> {
 /// of the async method, which occupied a blocking-pool thread per poll and, under a
 /// burst, a glibc arena per thread. `peers` and `media` await the endpoint, so they
 /// stay on the runtime. A burst of the same slice shares one computation.
+///
+/// That computation runs in a detached task. The request that became the lead only
+/// waits on the watch, so a disconnect cannot cancel the work or leave the slot
+/// behind. If the task panics, [`StatusFlightGuard`] drops the slot and a waiter
+/// retries (bounded) instead of failing on a closed channel forever.
 async fn status_slice(state: &SharedState, part: &str) -> Result<Option<serde_json::Value>> {
-    if let Some(v) = cached_status(state, part) {
-        return Ok(Some(v));
-    }
-    // The lock must not be held across an await (the future has to be Send).
-    enum Flight {
-        Lead(tokio::sync::watch::Sender<Option<Result<Option<serde_json::Value>, String>>>),
-        Follow(tokio::sync::watch::Receiver<Option<Result<Option<serde_json::Value>, String>>>),
-    }
-    let flight = {
-        let mut flights = state.status_flight.lock().unwrap();
-        if let Some(rx) = flights.get(part) {
-            Flight::Follow(rx.clone())
-        } else {
-            let (tx, rx) = tokio::sync::watch::channel(None);
-            flights.insert(part.to_string(), rx);
-            Flight::Lead(tx)
+    for _ in 0..STATUS_FLIGHT_TRIES {
+        if let Some(v) = cached_status(state, part) {
+            return Ok(Some(v));
         }
-    };
-    match flight {
-        Flight::Follow(mut rx) => loop {
-            let ready = rx.borrow().clone();
-            if let Some(ready) = ready {
-                return ready.map_err(|e| anyhow::anyhow!(e));
+        // The lock must not be held across an await (the future has to be Send).
+        enum Claim {
+            Lead(u64, tokio::sync::watch::Sender<Option<StatusOut>>),
+            Follow(u64),
+        }
+        let (claim, mut rx) = {
+            let mut book = state.status_flight.lock().unwrap();
+            if let Some(slot) = book.slots.get(part) {
+                (Claim::Follow(slot.id), slot.rx.clone())
+            } else {
+                let id = book.next_id;
+                book.next_id = book.next_id.wrapping_add(1);
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                book.slots.insert(part.to_string(), StatusFlight { id, rx: rx.clone() });
+                (Claim::Lead(id, tx), rx)
             }
-            if rx.changed().await.is_err() {
-                anyhow::bail!("status {part} was dropped");
+        };
+        let flight_id = match claim {
+            Claim::Lead(id, tx) => {
+                let st = state.clone();
+                let key = part.to_string();
+                tokio::spawn(async move {
+                    let _guard = StatusFlightGuard { state: st.clone(), part: key.clone(), id };
+                    let result = compute_status(&st, &key).await;
+                    let shared = match &result {
+                        Ok(v) => Ok(v.clone()),
+                        Err(e) => Err(format!("{e:#}")),
+                    };
+                    if let (Ok(Some(v)), false) = (&shared, status_ttl(&key).is_zero()) {
+                        st.status_cache.lock().unwrap().insert(key, (Instant::now(), v.clone()));
+                    }
+                    let _ = tx.send(Some(shared));
+                });
+                id
             }
-        },
-        Flight::Lead(tx) => {
-            let result = compute_status(state, part).await;
-            let shared = match &result {
-                Ok(v) => Ok(v.clone()),
-                Err(e) => Err(format!("{e:#}")),
-            };
-            if let (Ok(Some(v)), false) = (&result, status_ttl(part).is_zero()) {
-                state.status_cache.lock().unwrap().insert(part.to_string(), (Instant::now(), v.clone()));
+            Claim::Follow(id) => id,
+        };
+        match wait_status(&mut rx).await {
+            Some(ready) => return ready.map_err(|e| anyhow::anyhow!(e)),
+            None => {
+                // Closed, and no value was published. Clear this flight if it is
+                // still the one we were waiting on, then retry as a new lead.
+                let mut book = state.status_flight.lock().unwrap();
+                if book.slots.get(part).is_some_and(|slot| slot.id == flight_id) {
+                    book.slots.remove(part);
+                }
             }
-            let _ = tx.send(Some(shared));
-            state.status_flight.lock().unwrap().remove(part);
-            result
+        }
+    }
+    anyhow::bail!("status {part} was dropped")
+}
+
+/// `Some` once the flight publishes. `None` if the sender is gone and nothing was published.
+async fn wait_status(rx: &mut tokio::sync::watch::Receiver<Option<StatusOut>>) -> Option<StatusOut> {
+    loop {
+        if let Some(ready) = rx.borrow().clone() {
+            return Some(ready);
+        }
+        if rx.changed().await.is_err() {
+            return rx.borrow().clone();
         }
     }
 }
 
 async fn compute_status(state: &SharedState, part: &str) -> Result<Option<serde_json::Value>> {
+    #[cfg(test)]
+    {
+        let hooked = state.status_test_compute.lock().unwrap().clone();
+        if let Some(compute) = hooked {
+            return compute(part.to_string()).await.map_err(|e| anyhow::anyhow!(e));
+        }
+    }
     let st = state.clone();
     let p = part.to_string();
     match part {
@@ -1704,3 +1795,181 @@ pub(crate) fn internal(e: anyhow::Error) -> Response {
 
 #[derive(Serialize)]
 pub struct Never {}
+
+#[cfg(test)]
+mod status_flight_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use memorious_core::node::NetConfig;
+    use memorious_core::{Journal, Node};
+    use serde_json::{json, Value};
+    use tokio::sync::Notify;
+
+    use super::{status_slice, AppState, SharedState};
+
+    async fn test_state() -> (tempfile::TempDir, SharedState) {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::init(&dir.path().join("j"), "pw").unwrap();
+        journal
+            .set_net_config(&NetConfig {
+                relay_mode: "disabled".into(),
+                relay_urls: vec![],
+                public_lookup: false,
+                local_discovery: false,
+                ..Default::default()
+            })
+            .unwrap();
+        let node = Node::spawn(journal).await.unwrap();
+        let state = Arc::new(AppState::new(node, None, dir.path().join("j")));
+        (dir, state)
+    }
+
+    fn set_compute<F>(state: &SharedState, f: F)
+    where
+        F: Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<Option<Value>, String>> + Send>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let f = Arc::new(f);
+        *state.status_test_compute.lock().unwrap() = Some(Arc::new(move |_part| f()));
+    }
+
+    async fn shutdown(state: &SharedState) {
+        state.node.shutdown_ref().await;
+    }
+
+    /// Overlapping polls of one slice share the computation that is already running.
+    #[tokio::test]
+    async fn overlapping_status_slices_share_one_computation() {
+        let (_dir, state) = test_state().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        set_compute(&state, {
+            let calls = calls.clone();
+            let started = started.clone();
+            let release = release.clone();
+            move || {
+                let calls = calls.clone();
+                let started = started.clone();
+                let release = release.clone();
+                Box::pin(async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(Some(json!({"ok": true})))
+                })
+            }
+        });
+
+        let lead = {
+            let state = state.clone();
+            tokio::spawn(async move { status_slice(&state, "core").await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), started.notified()).await.expect("computation never started");
+        let follow = {
+            let state = state.clone();
+            tokio::spawn(async move { status_slice(&state, "core").await })
+        };
+        tokio::task::yield_now().await;
+        release.notify_waiters();
+
+        let lead = tokio::time::timeout(Duration::from_secs(5), lead).await.expect("lead hung").expect("lead task");
+        let follow = tokio::time::timeout(Duration::from_secs(5), follow).await.expect("follow hung").expect("follow task");
+        assert!(lead.unwrap().unwrap()["ok"].as_bool().unwrap());
+        assert!(follow.unwrap().unwrap()["ok"].as_bool().unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "overlapping polls must share one computation");
+        shutdown(&state).await;
+    }
+
+    /// Dropping the lead request must not leave a dead flight. The computation
+    /// keeps running, and the next request receives its result.
+    #[tokio::test]
+    async fn dropped_status_lead_does_not_stick_the_flight() {
+        let (_dir, state) = test_state().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        set_compute(&state, {
+            let calls = calls.clone();
+            let started = started.clone();
+            let release = release.clone();
+            move || {
+                let calls = calls.clone();
+                let started = started.clone();
+                let release = release.clone();
+                Box::pin(async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(Some(json!({"ok": true})))
+                })
+            }
+        });
+
+        let lead = {
+            let state = state.clone();
+            tokio::spawn(async move { status_slice(&state, "core").await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), started.notified()).await.expect("computation never started");
+        // Park the compute on `release` before cancelling the request future.
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        lead.abort();
+        let _ = lead.await;
+
+        let follow = {
+            let state = state.clone();
+            tokio::spawn(async move { status_slice(&state, "core").await })
+        };
+        // The follower joins the in-flight computation. It cannot finish before
+        // `release`, so this wait does not race the result.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        release.notify_waiters();
+
+        let follow = tokio::time::timeout(Duration::from_secs(5), follow)
+            .await
+            .expect("next status request hung")
+            .expect("next status task");
+        assert!(follow.is_ok(), "next request after a dropped lead returned {follow:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "dropping the lead must not cancel the computation");
+        shutdown(&state).await;
+    }
+
+    /// A panicking computation must not leave every later request on a closed watch.
+    #[tokio::test]
+    async fn panicked_status_lead_does_not_stick_the_flight() {
+        let (_dir, state) = test_state().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        set_compute(&state, {
+            let calls = calls.clone();
+            move || {
+                let calls = calls.clone();
+                Box::pin(async move {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        panic!("status compute panicked");
+                    }
+                    Ok(Some(json!({"ok": true})))
+                })
+            }
+        });
+
+        let lead = {
+            let state = state.clone();
+            tokio::spawn(async move { status_slice(&state, "core").await })
+        };
+        let lead_done = tokio::time::timeout(Duration::from_secs(5), lead).await;
+        let lead_result = lead_done.expect("panicked lead hung the status call").expect("lead request panicked");
+        assert!(lead_result.is_ok(), "a panicked computation must be retried by the waiting request, got {lead_result:?}");
+
+        let next = tokio::time::timeout(Duration::from_secs(5), status_slice(&state, "core")).await;
+        match next {
+            Ok(Ok(Some(v))) => assert_eq!(v["ok"], json!(true)),
+            other => panic!("next request after a panicked status computation: {other:?}"),
+        }
+        shutdown(&state).await;
+    }
+}
