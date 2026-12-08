@@ -195,28 +195,45 @@ pub(crate) async fn create(State(state): State<SharedState>, Json(body): Json<Cr
     let out = Json(json!({ "export": view(&state, &meta) }));
 
     let st = state.clone();
-    tokio::spawn(async move {
+    // Zip deflate and the file writes are synchronous. They used to run on a
+    // runtime worker (the task was spawned, then blocked inside `export_archive`),
+    // which stalled every other request for the length of the archive. One build
+    // at a time, so this occupies one blocking-pool thread — not a thread per
+    // poll. `Handle::block_on` only drives the existing exporter: events are still
+    // read 64 at a time and media is still written one chunk at a time, into the
+    // part file, never gathered into one buffer. The download secret is not logged.
+    let started = std::time::Instant::now();
+    tracing::info!("archive export started id={id}");
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
         let part = d.join(format!("{id}.zip.part"));
-        let result: anyhow::Result<u64> = async {
-            let file = std::fs::File::create(&part)?;
-            let prefix = meta.name.trim_end_matches(".zip").to_string();
-            let mut sink = ZipSink::new(file, &prefix);
-            export_archive(&st.node, &mut sink, ArchiveOpts { events: encoding, media, progress: Some(progress) }, now).await?;
-            let file = sink.finish()?;
-            file.sync_all()?;
-            let size = file.metadata()?.len();
-            std::fs::rename(&part, zip_path(&d, &id))?;
-            Ok(size)
-        }
-        .await;
+        let prefix = meta.name.trim_end_matches(".zip").to_string();
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle.block_on(async {
+                let file = std::fs::File::create(&part)?;
+                let mut sink = ZipSink::new(file, &prefix);
+                export_archive(&st.node, &mut sink, ArchiveOpts { events: encoding, media, progress: Some(progress) }, now).await?;
+                let file = sink.finish()?;
+                file.sync_all()?;
+                let size = file.metadata()?.len();
+                std::fs::rename(&part, zip_path(&d, &id))?;
+                Ok(size)
+            })
+        }));
+        let result: anyhow::Result<u64> = match built {
+            Ok(result) => result,
+            Err(_) => Err(anyhow::anyhow!("archive export panicked")),
+        };
+        let elapsed_ms = started.elapsed().as_millis();
         let mut m = read_meta(&d, &id).unwrap_or(meta);
-        match result {
+        match &result {
             Ok(size) => {
+                tracing::info!("archive export finished id={id} bytes={size} duration_ms={elapsed_ms}");
                 m.status = "ready".into();
-                m.size = size;
+                m.size = *size;
             }
             Err(e) => {
-                tracing::warn!("archive export failed: {e:#}");
+                tracing::warn!("archive export failed id={id} duration_ms={elapsed_ms}: {e:#}");
                 let _ = std::fs::remove_file(&part);
                 m.status = "failed".into();
                 m.error = Some(format!("{e:#}"));
