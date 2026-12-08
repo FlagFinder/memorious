@@ -16,9 +16,9 @@ depends=('webkitgtk-4.1' 'gtk3' 'libsoup3' 'glib-networking')
 provides=('memorious-desktop')
 conflicts=('memorious-desktop')
 source_x86_64=(
-  "memorious-desktop-linux-x86_64.tar.gz::https://github.com/ponelat/memorious/releases/download/v${pkgver}/memorious-desktop-linux-x86_64.tar.gz"
-  "LICENSE-MIT::https://raw.githubusercontent.com/ponelat/memorious/v${pkgver}/LICENSE-MIT"
-  "LICENSE-APACHE::https://raw.githubusercontent.com/ponelat/memorious/v${pkgver}/LICENSE-APACHE"
+  "memorious-desktop-linux-x86_64.tar.gz::https://github.com/flagfinder/memorious/releases/download/v${pkgver}/memorious-desktop-linux-x86_64.tar.gz"
+  "LICENSE-MIT::https://raw.githubusercontent.com/flagfinder/memorious/v${pkgver}/LICENSE-MIT"
+  "LICENSE-APACHE::https://raw.githubusercontent.com/flagfinder/memorious/v${pkgver}/LICENSE-APACHE"
 )
 sha256sums_x86_64=(
   'SKIP' # TODO: sha256sum of the built tarball — do not push with SKIP

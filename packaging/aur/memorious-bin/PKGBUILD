@@ -9,12 +9,12 @@ license=('MIT' 'Apache-2.0')
 provides=('memorious')
 conflicts=('memorious')
 source=(
-  "LICENSE-MIT::https://raw.githubusercontent.com/ponelat/memorious/v${pkgver}/LICENSE-MIT"
-  "LICENSE-APACHE::https://raw.githubusercontent.com/ponelat/memorious/v${pkgver}/LICENSE-APACHE"
-  "THIRD-PARTY-NOTICES.md::https://github.com/ponelat/memorious/releases/download/v${pkgver}/THIRD-PARTY-NOTICES.md"
+  "LICENSE-MIT::https://raw.githubusercontent.com/flagfinder/memorious/v${pkgver}/LICENSE-MIT"
+  "LICENSE-APACHE::https://raw.githubusercontent.com/flagfinder/memorious/v${pkgver}/LICENSE-APACHE"
+  "THIRD-PARTY-NOTICES.md::https://github.com/flagfinder/memorious/releases/download/v${pkgver}/THIRD-PARTY-NOTICES.md"
 )
-source_x86_64=("memorious-cli-linux-x86_64::https://github.com/ponelat/memorious/releases/download/v${pkgver}/memorious-cli-linux-x86_64")
-source_aarch64=("memorious-cli-linux-aarch64::https://github.com/ponelat/memorious/releases/download/v${pkgver}/memorious-cli-linux-aarch64")
+source_x86_64=("memorious-cli-linux-x86_64::https://github.com/flagfinder/memorious/releases/download/v${pkgver}/memorious-cli-linux-x86_64")
+source_aarch64=("memorious-cli-linux-aarch64::https://github.com/flagfinder/memorious/releases/download/v${pkgver}/memorious-cli-linux-aarch64")
 sha256sums=(
   '589dbf953e1b49f82d9e1baa524999a7ddbd8b0b1e38b41bf95d1a9405322285'
   'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'

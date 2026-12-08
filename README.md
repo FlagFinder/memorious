@@ -58,9 +58,9 @@ via cargo-zigbuild — those run on any Linux, NixOS included.
 The flake builds everything from source:
 
 ```bash
-nix run  'github:ponelat/memorious'                    # CLI
-nix run  'github:ponelat/memorious#desktop'            # desktop app
-nix build 'github:ponelat/memorious#memorious-server'
+nix run  'github:flagfinder/memorious'                    # CLI
+nix run  'github:flagfinder/memorious#desktop'            # desktop app
+nix build 'github:flagfinder/memorious#memorious-server'
 ```
 
 Or from a checkout: `nix build .#journal-cli|memorious-server|memorious-desktop`.

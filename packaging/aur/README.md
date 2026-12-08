@@ -7,7 +7,7 @@ directory is what gets copied into each package's own AUR git repo
 ## memorious-bin — CLI (done, tested)
 
 Tracks the static musl Linux CLI binaries attached to GitHub Releases
-(`https://github.com/ponelat/memorious/releases`). `PKGBUILD` + `.SRCINFO` here were
+(`https://github.com/flagfinder/memorious/releases`). `PKGBUILD` + `.SRCINFO` here were
 verified end-to-end against the v0.2.0 release with `makepkg -si` in a clean
 `archlinux:latest` container (namcap-clean apart from expected `-bin`/static-binary
 warnings: literal arch-suffixed source array names, missing PIE/RELRO on the prebuilt
@@ -44,7 +44,7 @@ tar czf memorious-desktop-linux-x86_64.tar.gz memorious-desktop-linux-x86_64
 sha256sum memorious-desktop-linux-x86_64.tar.gz
 
 # Attach it to the matching GitHub release (bump the tag first if this is past v0.2.0):
-gh release upload v0.2.0 memorious-desktop-linux-x86_64.tar.gz -R ponelat/memorious
+gh release upload v0.2.0 memorious-desktop-linux-x86_64.tar.gz -R flagfinder/memorious
 ```
 
 Then fill in `pkgver` (if a new tag was needed) and the real sha256 in
