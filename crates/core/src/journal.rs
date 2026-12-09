@@ -880,6 +880,11 @@ impl Journal {
 
     // ---- capture ----
 
+    /// How many captures this journal holds (redacted ones included): the number the free trial counts.
+    pub fn capture_count(&self) -> Result<u64> {
+        self.store.capture_count()
+    }
+
     pub fn capture_text(&self, text: &str) -> Result<Event> {
         self.capture_text_at(text, crate::store::now_ms())
     }

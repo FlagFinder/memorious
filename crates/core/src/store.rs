@@ -390,6 +390,14 @@ impl Store {
         Ok(rows.into_iter().next())
     }
 
+    /// Every capture ever written, redacted ones included. The free-trial limit counts this, so trashing an entry does not
+    /// hand the slot back. Annotations, redactions and ink are not captures.
+    pub fn capture_count(&self) -> Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM events WHERE kind = 'capture'", [], |r| r.get(0))?;
+        Ok(n as u64)
+    }
+
     /// Visible captures: how many, and the oldest / newest `recorded_at` (`None` when there are none).
     pub fn capture_timeline(&self) -> Result<(u64, Option<i64>, Option<i64>)> {
         let conn = self.conn.lock().unwrap();
