@@ -390,11 +390,16 @@ impl Store {
         Ok(rows.into_iter().next())
     }
 
-    /// Every capture ever written, redacted ones included. The free-trial limit counts this, so trashing an entry does not
-    /// hand the slot back. Annotations, redactions and ink are not captures.
+    /// Captures that are not in the trash. The free-trial limit counts this, so trashing an entry hands its slot back
+    /// (restoring it takes the slot again). Annotations, redactions and ink are not captures.
     pub fn capture_count(&self) -> Result<u64> {
         let conn = self.conn.lock().unwrap();
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM events WHERE kind = 'capture'", [], |r| r.get(0))?;
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE kind = 'capture'
+               AND event_id NOT IN (SELECT json_extract(payload, '$.target') FROM events WHERE kind = 'redact')",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(n as u64)
     }
 
