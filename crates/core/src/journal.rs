@@ -766,7 +766,33 @@ impl Journal {
         self.store.meta_set(&format!("peer_confirmed:{peer}"), &serde_json::to_vec(heads)?)
     }
 
+    /// What we know of the peer's holdings: our own handshakes with it, plus (network awareness, `hearsay.rs`) what other peers have
+    /// told us of it. Heads merge by per-device maximum since logs only grow; media is the newer observation's.
     pub fn peer_holdings(&self, peer: &str) -> Result<PeerHoldings> {
+        let mut h = self.direct_holdings(peer)?;
+        if let Some(heard) = self.heard(peer)? {
+            if !heard.heads.is_empty() {
+                h.heads = Some(match &h.heads {
+                    Some(d) => crate::hearsay::merge_heads(d, &heard.heads),
+                    None => heard.heads.clone(),
+                });
+            }
+            let direct_ms = self
+                .store
+                .meta_get(&format!("peer_last_ok:{peer}"))?
+                .and_then(|b| b.as_slice().try_into().ok().map(i64::from_le_bytes))
+                .unwrap_or(0);
+            if heard.observed_ms > direct_ms {
+                if let Some(m) = heard.media {
+                    h.media = Some(m);
+                }
+            }
+        }
+        Ok(h)
+    }
+
+    /// Holdings from our own handshakes with the peer only.
+    pub fn direct_holdings(&self, peer: &str) -> Result<PeerHoldings> {
         let heads = match self.store.meta_get(&format!("peer_heads:{peer}"))? {
             Some(bytes) => serde_json::from_slice(&bytes).ok(),
             None => None,

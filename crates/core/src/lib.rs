@@ -10,6 +10,7 @@ pub mod export_archive;
 pub mod isolate;
 pub mod export_md;
 pub mod import_v1;
+pub mod hearsay;
 pub mod infra;
 pub mod ink;
 pub mod journal;

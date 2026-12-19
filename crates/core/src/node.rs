@@ -370,6 +370,9 @@ enum Msg {
         /// `Some(true)`: the sender can exchange ephemeral state on a second stream after the sync (`ephemeral.rs`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         eph: Option<bool>,
+        /// What the sender knows of the other peers (`hearsay.rs`). Optional for wire compat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Vec<crate::hearsay::Rumor>>,
     },
     HelloAck {
         /// `door_proof::ack`: proves the responder holds the door secret too.
@@ -387,6 +390,8 @@ enum Msg {
         network: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         eph: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Vec<crate::hearsay::Rumor>>,
     },
     /// Ephemeral state, on the second stream only (`ephemeral.rs`): what the sender holds.
     Ephemeral { items: Vec<crate::ephemeral::EphItem> },
@@ -628,6 +633,11 @@ pub struct PeerInfo {
     pub network: Option<String>,
     /// How the last dial of this peer went, channel by channel (`connect.rs`); `None` until this device has dialled it since launch.
     pub connect: Option<ConnectReport>,
+    /// Network awareness (`hearsay.rs`): when this peer was last observed by any peer we heard from, unix ms. `None` = no news. May be
+    /// newer than `last_ok_ms`, and set for a peer we have never synced with ourselves.
+    pub heard_ms: Option<i64>,
+    /// The peer (endpoint id) that gave us that news.
+    pub heard_via: Option<String>,
 }
 
 /// Private, loopback, or link-local — "same network" for the status UI.
@@ -1870,14 +1880,17 @@ impl Node {
                 alive: self.journal.alive_self().ok(),
                 network: Some(self.journal.network_name()),
                 eph: Some(true),
+                heard: self.journal.hearsay_for(&addr.id.to_string(), &self.ep().id().to_string()).ok(),
             },
         )
         .await?;
 
         let mut peer_eph = false;
+        let mut peer_heard = None;
         let first = read_msg(&mut recv).await;
         let (peer_heads, peer_device, peer_media, peer_receive, peer_alive) = match first {
-            Ok(Some(Msg::HelloAck { proof, heads, device, media, receive, alive, network, eph, .. })) => {
+            Ok(Some(Msg::HelloAck { proof, heads, device, media, receive, alive, network, eph, heard, .. })) => {
+                peer_heard = heard;
                 // The other end must hold the door too, not just be the endpoint id we dialled.
                 if !crate::crypto::door_proof::same(&proof, &crate::crypto::door_proof::ack(&door, &my_nonce, &their_nonce)) {
                     bail!("the other device did not prove it holds this network's keys");
@@ -1967,6 +1980,9 @@ impl Node {
         }
         // What it told us it held before this exchange: its own word (the inference below is what we sent on top of it).
         let _ = self.journal.record_peer_confirmed(&addr.id.to_string(), &peer_heads);
+        if let Some(rumors) = &peer_heard {
+            let _ = self.journal.hear(&addr.id.to_string(), &self.ep().id().to_string(), rumors, unix_now_ms());
+        }
         // Converged: the peer now holds exactly our heads.
         self.journal.record_peer_holdings(
             &addr.id.to_string(),
@@ -2043,6 +2059,14 @@ impl Node {
                 ids.push((id, 0));
             }
         }
+        // peers we have only heard of (hearsay.rs) are listed too, with what the news says
+        for (key, _) in store.meta_scan("peer_heard:")? {
+            let id = key.trim_start_matches("peer_heard:").to_string();
+            let removed = matches!(self.journal.log_decision(&id)?, Some(crate::membership::Decision::Removed { .. }));
+            if !removed && !ids.iter().any(|(i, _)| *i == id) {
+                ids.push((id, 0));
+            }
+        }
         // the rest of the network (mesh.rs): every other device's endpoint is in the log; listing it makes the ping and sync loops dial it
         let me = self.ep().id().to_string();
         let mut introduced_device: HashMap<String, String> = HashMap::new();
@@ -2106,6 +2130,7 @@ impl Node {
             let device_id = meta_str("peer_device:").or_else(|| introduced_device.get(&endpoint_id).cloned());
             let discovery = meta_str("peer_discovery:");
             let holdings = self.journal.peer_holdings(&endpoint_id)?;
+            let heard = self.journal.heard(&endpoint_id)?;
             let events_held = holdings.heads.as_ref().map(|h| h.values().sum());
             let events_missing = match &holdings.heads {
                 Some(h) => Some(self.journal.peer_events_missing(h)?),
@@ -2143,6 +2168,8 @@ impl Node {
                 events_confirmed,
                 network,
                 connect: self.last_connect(&endpoint_id_for_required),
+                heard_ms: heard.as_ref().map(|h| h.observed_ms),
+                heard_via: heard.map(|h| h.via),
             });
         }
         out.sort_by_key(|p| std::cmp::Reverse(p.last_ok_ms));
@@ -2826,9 +2853,11 @@ impl ProtocolHandler for SyncProto {
         let door = self.journal.door();
 
         let mut initiator_eph = false;
+        let mut initiator_heard = None;
         let (heads, initiator_addr, initiator_device, initiator_media, initiator_receive, initiator_alive) =
             match read_msg(&mut recv).await.map_err(acc)? {
-                Some(Msg::Hello { auth, heads, addr, device, media, receive, alive, network, eph, .. }) => {
+                Some(Msg::Hello { auth, heads, addr, device, media, receive, alive, network, eph, heard, .. }) => {
+                    initiator_heard = heard;
                     initiator_eph = eph == Some(true);
                     if !crate::crypto::door_proof::same(&auth, &crate::crypto::door_proof::hello(&door, &their_nonce, &my_nonce)) {
                         tracing::warn!("sync refused: {} did not prove it holds this network's keys ({})", connection.remote_id(), self.journal.network_name());
@@ -2878,6 +2907,7 @@ impl ProtocolHandler for SyncProto {
                 alive: { let _ = self.journal.touch_alive(unix_now_ms()); self.journal.alive_self().ok() },
                 network: Some(self.journal.network_name()),
                 eph: Some(true),
+                heard: self.journal.hearsay_for(&remote, &self.endpoint.id().to_string()).ok(),
             },
         )
         .await
@@ -2926,6 +2956,9 @@ impl ProtocolHandler for SyncProto {
             let _ = self.journal.record_peer_alive(&connection.remote_id().to_string(), alive, unix_now_ms());
         }
         let _ = self.journal.record_peer_confirmed(&connection.remote_id().to_string(), &heads);
+        if let Some(rumors) = &initiator_heard {
+            let _ = self.journal.hear(&connection.remote_id().to_string(), &self.endpoint.id().to_string(), rumors, unix_now_ms());
+        }
         if let Ok(heads) = self.journal.store.heads() {
             let _ = self.journal.record_peer_holdings(
                 &connection.remote_id().to_string(),
@@ -3149,6 +3182,7 @@ mod tests {
             alive: None,
             network: None,
             eph: None,
+            heard: None,
         }
     }
 

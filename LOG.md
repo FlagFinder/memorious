@@ -747,3 +747,11 @@
   glyph that says it without words, in colour and shape (filled = in sync, hollow and dotted = pending, struck through = no peer reachable, arrows while events
   move), polled from the same health light as the Peers page. Capture is one pill pinned to the bottom: a + menu (photo, music), the field, and a mic that becomes
   send once there is something to send (a red stop while recording). Words on buttons became line icons, with accessible labels.
+
+- **Network awareness (2026-12-19):** a device used to know a peer's state only from its own handshakes with it, so with A–B and B–C paired, A saw C only if A
+  and C synced directly. Every handshake now also carries *hearsay* (`hearsay.rs`): per known peer, when it was last observed, its heads, media tally and alive
+  slots. The listener keeps the best per endpoint (`peer_heard:` in `meta`; never an event, never changes what syncs). The observed time travels with the news, so
+  a retelling is never fresher than the observation, and news passes any number of hops. Heads merge by per-device maximum (logs only grow, so no clock agreement
+  is needed); media takes the newest observation. `peer_holdings` folds hearsay in, so the Peers page and "behind" judgments see a peer through its neighbours;
+  `PeerInfo` gains `heard_ms`/`heard_via`. A stranger knocking is told and tells nothing; at most 256 rumours are taken per handshake; removing a peer forgets its
+  news. Wire-compatible: an older peer ignores the new optional field.
